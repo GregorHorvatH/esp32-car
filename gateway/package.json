@@ -1,0 +1,10 @@
+{
+  "name": "esp32-car-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Вхід за паролем і доступ до машинки ESP32 через інтернет (Tailscale Funnel)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}

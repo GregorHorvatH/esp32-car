@@ -1,0 +1,24 @@
+# секрети
+.env
+secrets.h
+
+# збірки Arduino
+build/
+
+# заводські резервні копії флешу (великі й не наші)
+*.bin
+
+# Python-оточення для tools/ps3_mac.py
+.venv/
+__pycache__/
+
+# посередник: залежності й дані користувачів
+gateway/node_modules/
+gateway/users.json
+gateway/sessions.json
+gateway/*.tmp
+gateway/access.log
+
+# службове
+tools/ps3_original_master_mac.txt
+.DS_Store

@@ -1,0 +1,531 @@
+#include "web.h"
+#include <WiFi.h>
+#include <ESPmDNS.h>
+#include <ArduinoOTA.h>
+#include <LittleFS.h>
+#include <esp_http_server.h>
+#include <stdarg.h>
+#include <esp_rom_sys.h>
+#include <lwip/sockets.h>
+#include "config.h"
+#include "camera_ctl.h"
+#include "link.h"
+#include "car_ota.h"
+
+static constexpr int    MAX_SOCKETS = 6;        // HTTP + WebSocket з'єднань на порту 80
+static constexpr int    MAX_TASKS   = 32;
+static constexpr size_t JSON_SIZE   = 5120;     // власні метрики + JSON машинки
+static constexpr size_t CAR_JSON    = 1536;
+static constexpr int    STREAM_MAX_CLIENTS = 2;
+
+static httpd_handle_t s_server = nullptr;
+static httpd_handle_t s_stream = nullptr;
+static bool s_fsOk = false;
+static bool s_staMode = false;
+
+// ======================= Wi-Fi =======================
+
+static volatile uint16_t s_wifiDrops = 0;
+static volatile uint8_t  s_wifiLastReason = 0;
+
+static void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
+  if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    s_wifiDrops++;
+    s_wifiLastReason = info.wifi_sta_disconnected.reason;
+  }
+}
+
+static void wifiBegin() {
+  if (WIFI_STA_SSID[0]) {
+    WiFi.onEvent(onWifiEvent);
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(WIFI_HOSTNAME);
+    if (WIFI_STA_IP[0]) {
+      IPAddress gw(WIFI_STA_GATEWAY[0], WIFI_STA_GATEWAY[1], WIFI_STA_GATEWAY[2], WIFI_STA_GATEWAY[3]);
+      WiFi.config(IPAddress(WIFI_STA_IP[0], WIFI_STA_IP[1], WIFI_STA_IP[2], WIFI_STA_IP[3]), gw,
+                  IPAddress(WIFI_STA_SUBNET[0], WIFI_STA_SUBNET[1], WIFI_STA_SUBNET[2], WIFI_STA_SUBNET[3]),
+                  gw);
+    }
+    WiFi.begin(WIFI_STA_SSID, WIFI_STA_PASS);
+    for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) delay(100);
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.setSleep(false);              // без енергозбереження: відео й керування без затримок
+      s_staMode = true;
+      s_wifiDrops = 0;
+      if (MDNS.begin(WIFI_HOSTNAME)) MDNS.addService("http", "tcp", 80);
+      return;
+    }
+    WiFi.disconnect(true);
+  }
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS);
+  WiFi.setSleep(false);
+}
+
+String webUrl() {
+  return "http://" + (s_staMode ? WiFi.localIP() : WiFi.softAPIP()).toString();
+}
+
+// ======================= Файли сторінки =======================
+
+static const char *contentType(const String &p) {
+  if (p.endsWith(".html")) return "text/html; charset=utf-8";
+  if (p.endsWith(".css"))  return "text/css";
+  if (p.endsWith(".js"))   return "application/javascript";
+  if (p.endsWith(".json")) return "application/json";
+  if (p.endsWith(".svg"))  return "image/svg+xml";
+  if (p.endsWith(".png"))  return "image/png";
+  if (p.endsWith(".ico"))  return "image/x-icon";
+  return "application/octet-stream";
+}
+
+static const char NO_FS_PAGE[] =
+  "<!doctype html><meta charset=utf-8><title>esp32-car</title>"
+  "<h3>Файли сторінки не завантажені</h3>"
+  "<p>Залийте теку <code>data/</code> у LittleFS: <code>tools/upload_fs.sh camera</code></p>"
+  "<p>Відео: <a href=/stream>:81/stream</a></p>";
+
+static esp_err_t fileHandler(httpd_req_t *req) {
+  String path = req->uri;
+  int q = path.indexOf('?');
+  if (q >= 0) path.remove(q);
+  if (path.endsWith("/")) path += "index.html";
+  if (path.indexOf("..") >= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, nullptr);
+  if (path == "/stream") {               // зручність: :80/stream -> :81/stream
+    String loc = "http://" + (s_staMode ? WiFi.localIP() : WiFi.softAPIP()).toString() + ":81/stream";
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", loc.c_str());
+    return httpd_resp_send(req, nullptr, 0);
+  }
+
+  File f;
+  bool gz = false;
+  if (s_fsOk) {
+    if (LittleFS.exists(path + ".gz")) { f = LittleFS.open(path + ".gz", "r"); gz = true; }
+    else if (LittleFS.exists(path))    { f = LittleFS.open(path, "r"); }
+  }
+  if (!f) {
+    if (path == "/index.html") {
+      httpd_resp_set_type(req, "text/html; charset=utf-8");
+      return httpd_resp_send(req, NO_FS_PAGE, HTTPD_RESP_USE_STRLEN);
+    }
+    return httpd_resp_send_404(req);
+  }
+
+  httpd_resp_set_type(req, contentType(path));
+  if (gz) httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+
+  char buf[1024];
+  size_t n;
+  while ((n = f.read((uint8_t *)buf, sizeof(buf))) > 0) {
+    if (httpd_resp_send_chunk(req, buf, n) != ESP_OK) { f.close(); return ESP_FAIL; }
+  }
+  f.close();
+  return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
+// ======================= Відео (порт 81) =======================
+
+#define PART_BOUNDARY "frame"
+static const char STREAM_TYPE[] = "multipart/x-mixed-replace;boundary=" PART_BOUNDARY;
+static const char STREAM_SEP[]  = "\r\n--" PART_BOUNDARY "\r\n";
+
+static volatile int s_streamClients = 0;
+static volatile bool s_streamPaused = false;     // під час прошивки по Wi-Fi відео вимкнене
+static volatile uint32_t s_frameCount = 0;      // усього надісланих кадрів (для fps)
+static portMUX_TYPE s_streamMux = portMUX_INITIALIZER_UNLOCKED;
+
+// Кожен глядач — окрема задача: сервер не блокується, кілька вкладок дивляться одночасно
+static void streamTask(void *arg) {
+  httpd_req_t *req = (httpd_req_t *)arg;
+  char hdr[96];
+  esp_err_t r = ESP_OK;
+  while (r == ESP_OK && !s_streamPaused) {
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+    int hl = snprintf(hdr, sizeof(hdr), "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                      (unsigned)fb->len);
+    r = httpd_resp_send_chunk(req, STREAM_SEP, sizeof(STREAM_SEP) - 1);
+    if (r == ESP_OK) r = httpd_resp_send_chunk(req, hdr, hl);
+    for (size_t off = 0; r == ESP_OK && off < fb->len; off += 2048)   // шматками: менше пікове навантаження на пам'ять мережі
+      r = httpd_resp_send_chunk(req, (const char *)fb->buf + off, min((size_t)2048, fb->len - off));
+    esp_camera_fb_return(fb);
+    if (r == ESP_OK) s_frameCount++;
+  }
+  httpd_req_async_handler_complete(req);
+  portENTER_CRITICAL(&s_streamMux);
+  s_streamClients--;
+  portEXIT_CRITICAL(&s_streamMux);
+  vTaskDelete(nullptr);
+}
+
+static esp_err_t streamHandler(httpd_req_t *req) {
+  portENTER_CRITICAL(&s_streamMux);
+  bool full = s_streamPaused || s_streamClients >= STREAM_MAX_CLIENTS;
+  if (!full) s_streamClients++;
+  portEXIT_CRITICAL(&s_streamMux);
+  if (full) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "too many viewers");
+
+  httpd_resp_set_type(req, STREAM_TYPE);
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+
+  httpd_req_t *copy = nullptr;
+  if (httpd_req_async_handler_begin(req, &copy) == ESP_OK &&
+      xTaskCreatePinnedToCore(streamTask, "stream", 3072, copy, 2, nullptr, 1) == pdPASS)
+    return ESP_OK;
+
+  if (copy) httpd_req_async_handler_complete(copy);
+  portENTER_CRITICAL(&s_streamMux);
+  s_streamClients--;
+  portEXIT_CRITICAL(&s_streamMux);
+  return ESP_FAIL;
+}
+
+// Один кадр JPEG: http://<адреса>:81/capture
+static esp_err_t captureHandler(httpd_req_t *req) {
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) return httpd_resp_send_500(req);
+  httpd_resp_set_type(req, "image/jpeg");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  esp_err_t r = httpd_resp_send(req, (const char *)fb->buf, fb->len);
+  esp_camera_fb_return(fb);
+  return r;
+}
+
+// ======================= WebSocket =======================
+
+static void handleCommand(char *cmd) {
+  switch (cmd[0]) {
+    case 'D': case 'S': case 'C': case 'M': case 'X': case 'B':
+      linkSend(cmd);                       // керування машинкою — по дроту
+      break;
+    case 'L': lightSet((uint8_t)constrain(atoi(cmd + 1), 0, 255)); break;
+    case 'R': cameraSetFrameSize((framesize_t)atoi(cmd + 1)); break;
+    case 'V': cameraToggleVFlip(); break;
+    case 'Q': cameraApplyPreset(atoi(cmd + 1)); break;   // "Q n" — пресет зображення
+    case 'H': cameraToggleHMirror(); break;
+    case 'P': {                            // "P назва значення" — налаштування зображення
+      char name[16]; int v = 0;
+      if (sscanf(cmd + 1, "%15s %d", name, &v) >= 1) cameraSetParam(name, v);
+      break;
+    }
+  }
+}
+
+static esp_err_t wsHandler(httpd_req_t *req) {
+  if (req->method == HTTP_GET) return ESP_OK;
+  httpd_ws_frame_t frame = {};
+  esp_err_t r = httpd_ws_recv_frame(req, &frame, 0);
+  if (r != ESP_OK || frame.len == 0) return r;
+  uint8_t buf[128];
+  if (frame.len >= sizeof(buf)) return ESP_FAIL;
+  frame.payload = buf;
+  r = httpd_ws_recv_frame(req, &frame, frame.len);
+  if (r == ESP_OK && frame.type == HTTPD_WS_TYPE_TEXT) {
+    buf[frame.len] = 0;
+    handleCommand((char *)buf);
+  }
+  return r;
+}
+
+static size_t wsClients(int *fds) {
+  size_t n = MAX_SOCKETS;
+  int all[MAX_SOCKETS];
+  if (!s_server || httpd_get_client_list(s_server, &n, all) != ESP_OK) return 0;
+  size_t k = 0;
+  for (size_t i = 0; i < n; i++)
+    if (httpd_ws_get_fd_info(s_server, all[i]) == HTTPD_WS_CLIENT_WEBSOCKET) fds[k++] = all[i];
+  return k;
+}
+
+static char s_json[JSON_SIZE];
+static size_t s_jsonLen = 0;
+static volatile bool s_sending = false;
+
+// Клієнт, який перестав читати (прихована вкладка, телефон заснув), не повинен гальмувати решту:
+// раніше кожна розсилка чекала на нього до send_wait_timeout, сервер не встигав приймати команди,
+// а непрочитані дані з'їдали пам'ять — відео й керування завмирали для всіх.
+// Тепер такому клієнту метрики пропускаються, а якщо він мовчить WS_STALL_MS — з'єднання закривається
+// (сторінка сама перепідключиться, коли знову стане активною).
+static constexpr uint32_t WS_STALL_MS = 4000;
+static int      s_lagFd[MAX_SOCKETS];
+static uint32_t s_lagSince[MAX_SOCKETS];   // 0 — встигає; інакше коли почав відставати
+static size_t   s_lagN = 0;
+static volatile uint32_t s_wsSkipped = 0, s_wsDropped = 0;
+
+static bool canWrite(int fd) {
+  fd_set w;
+  FD_ZERO(&w);
+  FD_SET(fd, &w);
+  timeval tv = {0, 0};
+  return select(fd + 1, nullptr, &w, nullptr, &tv) > 0;   // у буфері відправки є щонайменше половина місця
+}
+
+static void broadcastWork(void *) {
+  int fds[MAX_SOCKETS];
+  size_t n = wsClients(fds);
+  httpd_ws_frame_t frame = {};
+  frame.type = HTTPD_WS_TYPE_TEXT;
+  frame.payload = (uint8_t *)s_json;
+  frame.len = s_jsonLen;
+  uint32_t now = millis() | 1;
+  int lagFd[MAX_SOCKETS];
+  uint32_t lagSince[MAX_SOCKETS];
+  size_t lagN = 0;
+  for (size_t i = 0; i < n; i++) {
+    int fd = fds[i];
+    uint32_t since = 0;
+    for (size_t k = 0; k < s_lagN; k++) if (s_lagFd[k] == fd) since = s_lagSince[k];
+    if (canWrite(fd)) {
+      since = 0;
+      if (httpd_ws_send_frame_async(s_server, fd, &frame) != ESP_OK) {
+        httpd_sess_trigger_close(s_server, fd);
+        s_wsDropped++;
+        continue;
+      }
+    } else {
+      s_wsSkipped++;
+      if (!since) since = now;
+      else if (now - since > WS_STALL_MS) {
+        httpd_sess_trigger_close(s_server, fd);
+        s_wsDropped++;
+        continue;
+      }
+    }
+    lagFd[lagN] = fd;
+    lagSince[lagN++] = since;
+  }
+  memcpy(s_lagFd, lagFd, sizeof(int) * lagN);
+  memcpy(s_lagSince, lagSince, sizeof(uint32_t) * lagN);
+  s_lagN = lagN;
+  s_sending = false;
+}
+
+// ======================= Метрики =======================
+
+struct JsonBuf {
+  char *p; size_t cap; size_t len = 0;
+  void add(const char *fmt, ...) {
+    if (len >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(p + len, cap - len, fmt, ap);
+    va_end(ap);
+    if (n > 0) len = min(cap - 1, len + (size_t)n);
+  }
+};
+
+static TaskStatus_t s_tasks[MAX_TASKS];
+static struct { TaskHandle_t h; configRUN_TIME_COUNTER_TYPE rt; } s_prev[MAX_TASKS];
+static int s_prevN = 0;
+static configRUN_TIME_COUNTER_TYPE s_prevTotal = 0;
+
+static void addTasks(JsonBuf &j) {
+  configRUN_TIME_COUNTER_TYPE total = 0;
+  UBaseType_t n = uxTaskGetSystemState(s_tasks, MAX_TASKS, &total);
+  configRUN_TIME_COUNTER_TYPE dTotal = total - s_prevTotal;
+
+  auto pct = [&](const TaskStatus_t &t) -> int {
+    for (int i = 0; i < s_prevN; i++)
+      if (s_prev[i].h == t.xHandle && dTotal)
+        return (int)((uint64_t)(t.ulRunTimeCounter - s_prev[i].rt) * 1000 / dTotal);
+    return 0;
+  };
+
+  TaskHandle_t idle0 = xTaskGetIdleTaskHandleForCore(0);
+  TaskHandle_t idle1 = xTaskGetIdleTaskHandleForCore(1);
+  int cpu[2] = {0, 0};
+  j.add(",\"tasks\":[");
+  for (UBaseType_t i = 0; i < n; i++) {
+    const TaskStatus_t &t = s_tasks[i];
+    int p = pct(t);
+    if (t.xHandle == idle0) cpu[0] = 1000 - p;
+    if (t.xHandle == idle1) cpu[1] = 1000 - p;
+#if CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID
+    int core = t.xCoreID == tskNO_AFFINITY ? -1 : (int)t.xCoreID;
+#else
+    int core = -1;
+#endif
+    j.add("%s[\"%s\",%d,%u,%u,%d]", i ? "," : "", t.pcTaskName, core,
+          (unsigned)t.uxCurrentPriority, (unsigned)t.usStackHighWaterMark, p);
+  }
+  j.add("],\"cpu\":[%d,%d]", max(cpu[0], 0), max(cpu[1], 0));
+
+  s_prevN = min((int)n, MAX_TASKS);
+  for (int i = 0; i < s_prevN; i++) { s_prev[i].h = s_tasks[i].xHandle; s_prev[i].rt = s_tasks[i].ulRunTimeCounter; }
+  s_prevTotal = total;
+}
+
+// fps рахуємо раз на секунду з лічильника кадрів
+static uint32_t s_fpsX10 = 0, s_fpsLastMs = 0, s_fpsLastCount = 0;
+
+static void updateFps(uint32_t now) {
+  if (now - s_fpsLastMs < 1000) return;
+  uint32_t c = s_frameCount;
+  s_fpsX10 = (c - s_fpsLastCount) * 10000 / (now - s_fpsLastMs);
+  s_fpsLastCount = c;
+  s_fpsLastMs = now;
+}
+
+static char s_carBuf[CAR_JSON];
+
+static void buildMetrics(int viewers) {
+  JsonBuf j{s_json, sizeof(s_json)};
+  uint32_t now = millis();
+  updateFps(now);
+
+  // --- камера ---
+  j.add("{\"cam\":{\"up\":%lu", (unsigned long)now);
+  j.add(",\"heap\":{\"free\":%u,\"min\":%u,\"blk\":%u}", (unsigned)ESP.getFreeHeap(),
+        (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  if (s_staMode) j.add(",\"wifi\":{\"mode\":\"STA\",\"rssi\":%d,\"drops\":%u,\"reason\":%u}", WiFi.RSSI(),
+                       (unsigned)s_wifiDrops, (unsigned)s_wifiLastReason);
+  else           j.add(",\"wifi\":{\"mode\":\"AP\",\"sta\":%d}", WiFi.softAPgetStationNum());
+  j.add(",\"ws\":%d,\"wsSkip\":%lu,\"wsDrop\":%lu", viewers, (unsigned long)s_wsSkipped, (unsigned long)s_wsDropped);
+  framesize_t fs = cameraFrameSize();
+  j.add(",\"video\":{\"clients\":%d,\"fps\":%lu.%lu,\"fs\":%d,\"res\":\"%s\",\"max\":%d,"
+        "\"light\":%u,\"vflip\":%d,\"hmirror\":%d}",
+        s_streamClients, (unsigned long)(s_fpsX10 / 10), (unsigned long)(s_fpsX10 % 10), (int)fs,
+        cameraFrameSizeName(fs), (int)CAMERA_MAX_FRAMESIZE, lightLevel(), cameraVFlip(), cameraHMirror());
+  static char img[200];
+  if (cameraParamsJson(img, sizeof(img))) j.add(",\"img\":%s", img);
+  j.add(",\"preset\":%d", cameraPreset());
+  addTasks(j);
+  j.add("}");
+
+  static char ota[200];
+  if (carOtaJson(ota, sizeof(ota))) j.add(",\"carota\":%s", ota);
+
+  // --- зв'язок і машинка ---
+  uint32_t age = linkAgeMs();
+  j.add(",\"link\":{\"ok\":%d,\"age\":%ld,\"bad\":%lu}", linkOnline(), age == UINT32_MAX ? -1L : (long)age,
+        (unsigned long)linkBadLines());
+  if (linkOnline()) {
+    j.add(",\"car\":{\"f\":");
+    j.add("%s", linkCopyFast(s_carBuf, sizeof(s_carBuf)) ? s_carBuf : "null");
+    j.add(",\"s\":");
+    j.add("%s", linkCopySlow(s_carBuf, sizeof(s_carBuf)) ? s_carBuf : "null");
+    j.add("}");
+  } else {
+    j.add(",\"car\":null");
+  }
+  j.add("}");
+  s_jsonLen = j.len;
+}
+
+static void metricsTask(void *) {
+  int fds[MAX_SOCKETS];
+  TickType_t last = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(METRICS_PERIOD_MS));
+    ArduinoOTA.handle();                   // прошивка по Wi-Fi (під час прийому блокує — метрики й так не потрібні)
+#if DEBUG_SERIAL
+    static uint32_t dbgTick = 0;
+    if (++dbgTick % (2000 / METRICS_PERIOD_MS) == 0)
+      esp_rom_printf("[MEM] free %u, min %u, block %u, video %d\n", (unsigned)ESP.getFreeHeap(),
+                     (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), s_streamClients);
+#endif
+    if (s_sending || !s_server) continue;
+    size_t viewers = wsClients(fds);
+    if (!viewers) continue;
+    buildMetrics(viewers);
+    s_sending = true;
+    if (httpd_queue_work(s_server, broadcastWork, nullptr) != ESP_OK) s_sending = false;
+  }
+}
+
+// ======================= Прошивка по Wi-Fi =======================
+
+static void otaBegin() {
+  ArduinoOTA.setHostname(WIFI_HOSTNAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.setMdnsEnabled(false);       // mDNS вже запущений у wifiBegin
+  ArduinoOTA.onStart([]() {
+    lightSet(0);
+    // звільнити мережу і пам'ять під прошивку: глядачі відео відключаються самі
+    s_streamPaused = true;
+    for (int i = 0; i < 40 && s_streamClients > 0; i++) delay(50);
+  });
+  ArduinoOTA.onError([](ota_error_t e) {
+    esp_rom_printf("[OTA] error %d\n", (int)e);
+    s_streamPaused = false;                // не вдалося — відео знову доступне
+  });
+  ArduinoOTA.begin();                     // handle() викликає metricsTask — окрема задача зайва
+}
+
+// Список мелодій машинки для плеєра: {"tracks":[...]} або {} — машинка ще не надіслала
+static esp_err_t tracksHandler(httpd_req_t *req) {
+  char *buf = (char *)malloc(800);
+  if (!buf) return httpd_resp_send_500(req);
+  size_t n = linkCopyTracks(buf, 800);
+  if (!n) { strcpy(buf, "{}"); n = 2; }
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  esp_err_t r = httpd_resp_send(req, buf, n);
+  free(buf);
+  return r;
+}
+
+// ======================= Старт =======================
+
+void webBegin() {
+  wifiBegin();
+  s_fsOk = LittleFS.begin(true);
+  otaBegin();
+
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.core_id = 0;
+  cfg.stack_size = 6144;
+  cfg.max_open_sockets = MAX_SOCKETS;
+  cfg.lru_purge_enable = true;
+  cfg.send_wait_timeout = 2;
+  cfg.uri_match_fn = httpd_uri_match_wildcard;
+  esp_err_t err = httpd_start(&s_server, &cfg);
+#if DEBUG_SERIAL
+  Serial.printf("httpd :80 -> %s, heap %u\n", esp_err_to_name(err), (unsigned)ESP.getFreeHeap());
+#endif
+  if (err == ESP_OK) {
+    httpd_uri_t ws = {};
+    ws.uri = "/ws"; ws.method = HTTP_GET; ws.handler = wsHandler; ws.is_websocket = true;
+    httpd_register_uri_handler(s_server, &ws);
+    carOtaBegin(s_server);                 // до "/*", інакше той перехопить GET /car/status
+    httpd_uri_t tracks = {};
+    tracks.uri = "/car/tracks"; tracks.method = HTTP_GET; tracks.handler = tracksHandler;
+    httpd_register_uri_handler(s_server, &tracks);
+    httpd_uri_t files = {};
+    files.uri = "/*"; files.method = HTTP_GET; files.handler = fileHandler;
+    httpd_register_uri_handler(s_server, &files);
+  } else {
+    s_server = nullptr;
+  }
+  xTaskCreatePinnedToCore(metricsTask, "metrics", 4096, nullptr, 1, nullptr, 1);   // і OTA теж
+
+  // Окремий сервер для відео, щоб довгі потоки не займали сокети сторінки
+  httpd_config_t sc = HTTPD_DEFAULT_CONFIG();
+  sc.server_port = 81;
+  sc.ctrl_port = 32769;                   // інший, ніж у першого сервера
+  sc.core_id = 1;
+  sc.stack_size = 3072;
+  sc.max_open_sockets = STREAM_MAX_CLIENTS + 2;
+  sc.lru_purge_enable = true;
+  sc.send_wait_timeout = 3;
+  err = httpd_start(&s_stream, &sc);
+#if DEBUG_SERIAL
+  Serial.printf("httpd :81 -> %s, heap %u\n", esp_err_to_name(err), (unsigned)ESP.getFreeHeap());
+#endif
+  if (err == ESP_OK) {
+    httpd_uri_t st = {};
+    st.uri = "/stream"; st.method = HTTP_GET; st.handler = streamHandler;
+    httpd_register_uri_handler(s_stream, &st);
+    httpd_uri_t cap = {};
+    cap.uri = "/capture"; cap.method = HTTP_GET; cap.handler = captureHandler;
+    httpd_register_uri_handler(s_stream, &cap);
+  }
+
+#if DEBUG_SERIAL
+  Serial.printf("Wi-Fi %s, сторінка: %s, LittleFS: %s\n", s_staMode ? "роутер" : "точка доступу",
+                webUrl().c_str(), s_fsOk ? "ok" : "помилка");
+#endif
+}

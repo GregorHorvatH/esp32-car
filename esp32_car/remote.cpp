@@ -1,0 +1,99 @@
+#include "remote.h"
+#include "config.h"
+#include "controls.h"
+#include "telemetry.h"
+#include "music.h"
+#include "gamepad.h"
+#include <esp_app_desc.h>
+#include <esp_ota_ops.h>
+
+void remoteCommand(const char *cmd) {
+  switch (cmd[0]) {
+    case 'D': {
+      int y = 0, x = 0, r = 0;
+      if (sscanf(cmd + 1, "%d %d %d", &y, &x, &r) == 3)
+        driveCommand(mixDrive(constrain(y, -255, 255), constrain(x, -255, 255), constrain(r, -255, 255)));
+      break;
+    }
+    case 'S': servoNudge(atoi(cmd + 1) > 0 ? +1 : -1); break;
+    case 'C': servoCenter(); break;
+    case 'M': {                                   // "M" далі, "M p" назад, "M n" трек n
+      const char *a = cmd + 1;
+      while (*a == ' ') a++;
+      if (!*a) musicPlayOrNext();
+      else if (*a == 'p') musicPrev();
+      else musicPlay(atoi(a));
+      break;
+    }
+    case 'B': musicHorn(); break;                 // гудок — повторювати, доки тримають
+    case 'X': musicStop(); break;
+  }
+}
+
+void remoteFastJson(JsonBuf &j) {
+  uint32_t now = millis();
+  j.add("\"motor\":[%d,%d,%d,%d]", telemetry.motor[0], telemetry.motor[1],
+        telemetry.motor[2], telemetry.motor[3]);
+  j.add(",\"servo\":%d", telemetry.servoAngle);
+  int tr = telemetry.musicTrack;
+  j.add(",\"music\":{\"track\":%d,\"name\":\"%s\",\"n\":%d,\"horn\":%u}", tr, tr >= 0 ? musicTrackName(tr) : "",
+        musicTrackCount(), telemetry.horn);
+  j.add(",\"line\":[%u,%u,%u],\"us\":%u", telemetry.line[0], telemetry.line[1], telemetry.line[2], telemetry.usMm);
+  uint32_t irMs = telemetry.irMs;
+  j.add(",\"ir\":{\"key\":%u,\"ago\":%ld}", telemetry.irKey, irMs ? (long)(now - irMs) : -1L);
+#if ENABLE_PS3
+  GamepadState g = gamepadState();
+  j.add(",\"ps3\":{\"on\":%d,\"bat\":%u,\"lx\":%d,\"ly\":%d,\"rx\":%d,\"ry\":%d}",
+        g.connected, g.battery, g.lx, g.ly, g.rx, g.ry);
+#endif
+}
+
+// Завантаження CPU — приріст часу роботи кожної задачі між двома викликами
+static constexpr int MAX_TASKS = 40;
+static TaskStatus_t s_tasks[MAX_TASKS];
+static struct { TaskHandle_t h; configRUN_TIME_COUNTER_TYPE rt; } s_prev[MAX_TASKS];
+static int s_prevN = 0;
+static configRUN_TIME_COUNTER_TYPE s_prevTotal = 0;
+
+void remoteSystemJson(JsonBuf &j) {
+  static char fw[9] = "";
+  if (!fw[0]) esp_app_get_elf_sha256(fw, sizeof(fw));     // відбиток прошивки: змінюється з кожною збіркою
+  const esp_partition_t *run = esp_ota_get_running_partition();   // слот, з якого запущена (app0/app1) 
+  j.add("\"up\":%lu,\"fw\":\"%s\",\"slot\":\"%s\"", (unsigned long)millis(), fw, run ? run->label : "?");
+  j.add(",\"heap\":{\"free\":%u,\"min\":%u,\"blk\":%u}", (unsigned)ESP.getFreeHeap(),
+        (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+
+  configRUN_TIME_COUNTER_TYPE total = 0;
+  UBaseType_t n = uxTaskGetSystemState(s_tasks, MAX_TASKS, &total);
+  configRUN_TIME_COUNTER_TYPE dTotal = total - s_prevTotal;
+  auto pct = [&](const TaskStatus_t &t) -> int {
+    for (int i = 0; i < s_prevN; i++)
+      if (s_prev[i].h == t.xHandle && dTotal)
+        return (int)((uint64_t)(t.ulRunTimeCounter - s_prev[i].rt) * 1000 / dTotal);   // ‰
+    return 0;
+  };
+
+  TaskHandle_t idle0 = xTaskGetIdleTaskHandleForCore(0);
+  TaskHandle_t idle1 = xTaskGetIdleTaskHandleForCore(1);
+  int cpu[2] = {0, 0};
+  j.add(",\"tasks\":[");
+  for (UBaseType_t i = 0; i < n; i++) {
+    const TaskStatus_t &t = s_tasks[i];
+    int p = pct(t);
+    if (t.xHandle == idle0) cpu[0] = 1000 - p;
+    if (t.xHandle == idle1) cpu[1] = 1000 - p;
+#if CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID
+    int core = t.xCoreID == tskNO_AFFINITY ? -1 : (int)t.xCoreID;
+#else
+    int core = -1;
+#endif
+    // [назва, ядро (-1 = будь-яке), пріоритет, вільно стеку (байт), CPU (‰ одного ядра)]
+    j.add("%s[\"%s\",%d,%u,%u,%d]", i ? "," : "", t.pcTaskName, core,
+          (unsigned)t.uxCurrentPriority, (unsigned)t.usStackHighWaterMark, p);
+  }
+  j.add("],\"cpu\":[%d,%d]", max(cpu[0], 0), max(cpu[1], 0));
+
+  s_prevN = min((int)n, MAX_TASKS);
+  for (int i = 0; i < s_prevN; i++) { s_prev[i].h = s_tasks[i].xHandle; s_prev[i].rt = s_tasks[i].ulRunTimeCounter; }
+  s_prevTotal = total;
+}

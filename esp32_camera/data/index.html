@@ -1,0 +1,986 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Car</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #181b22; --line: #2a2f3a; --text: #e6e8ee; --dim: #8b93a5;
+    --accent: #4f9dff; --ok: #3ccf8e; --warn: #f2a541; --bad: #ef5b5b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .pill { padding: 2px 10px; border-radius: 99px; font-size: 12px; background: var(--line); color: var(--dim); }
+  .pill.ok { background: #1d3b2f; color: var(--ok); }
+  .pill.bad { background: #3d2020; color: var(--bad); }
+  header { flex-wrap: wrap; }
+  header .take { padding: 4px 12px; font-size: 13px; }
+  .pill.drv { background: #1d2f4f; color: #8db6ff; }
+  .lineBars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0 6px; }
+  .lineBars > div { display: grid; justify-items: center; gap: 4px; font-size: 12px; color: var(--dim); }
+  .lineBars i { display: block; width: 100%; height: 60px; border-radius: 6px; border: 1px solid var(--line); background: #888; }
+  .lineBars b { color: var(--fg, #e6e8ee); font-variant-numeric: tabular-nums; }
+  header .take.wait { background: var(--line); color: var(--dim); }
+  .gwAsk { position: absolute; z-index: 5; left: 0; right: 0; margin: 0 auto; width: max-content; top: 10px; display: grid; gap: 6px; max-width: 92%; }
+  .gwAsk[hidden] { display: none; }
+  .gwAsk > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+    background: #101826ee; border: 1px solid #4f8cff; border-radius: 10px; padding: 8px 12px; font-size: 14px; color: #e6e8ee; }
+  .gwAsk button { padding: 5px 12px; font-size: 13px; }
+  .gwAsk .no { background: var(--line); }
+  header .up { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+  main { display: grid; gap: 14px; padding: 14px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .card { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .card h2 { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; margin: 0 0 12px; }
+  .wide { grid-column: 1 / -1; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; }
+  .kv span:nth-child(odd) { color: var(--dim); }
+  .kv span:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 4px 0 10px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .row { display: flex; justify-content: space-between; color: var(--dim); }
+  .row b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+  canvas { width: 100%; height: 70px; display: block; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--dim); margin-top: 4px; }
+  .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; }
+  /* мотори: вигляд згори */
+  .car { display: grid; grid-template-columns: 1fr 60px 1fr; grid-template-rows: 1fr 1fr; gap: 10px; align-items: center; justify-items: center; }
+  .car .body { grid-column: 2; grid-row: 1 / 3; width: 60px; height: 100%; min-height: 150px; border: 2px solid var(--line); border-radius: 10px; display: flex; align-items: flex-start; justify-content: center; color: var(--dim); font-size: 18px; padding-top: 6px; }
+  .wheel { display: flex; align-items: center; gap: 8px; }
+  .wheel .track { position: relative; width: 16px; height: 64px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .wheel .track::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--dim); }
+  .wheel .fill { position: absolute; left: 0; right: 0; }
+  .wheel .num { width: 56px; font-variant-numeric: tabular-nums; }
+  .wheel .num small { display: block; color: var(--dim); }
+  .sticks { display: flex; gap: 24px; justify-content: center; margin-top: 10px; }
+  .stick { width: 90px; height: 90px; border-radius: 50%; border: 2px solid var(--line); position: relative; }
+  .stick .dot { position: absolute; width: 14px; height: 14px; margin: -7px; border-radius: 50%; background: var(--accent); left: 50%; top: 50%; }
+  .stick + small, .sticks small { display: block; text-align: center; color: var(--dim); margin-top: 4px; }
+  .scroll { overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--dim); font-weight: 500; cursor: pointer; user-select: none; }
+  td.low { color: var(--warn); }
+  .muted { color: var(--dim); }
+  /* керування */
+  /* широкий екран: стік | кнопки | стік; вузький (телефон): стіки поруч, кнопки під ними */
+  .control { display: grid; grid-template-columns: 1fr auto 1fr; grid-template-areas: "l b r"; align-items: center; justify-items: center; gap: 18px; }
+  .control .jl { grid-area: l; } .control .jr { grid-area: r; } .control .buttons { grid-area: b; }
+  @media (max-width: 640px) {
+    .control { grid-template-columns: 1fr 1fr; grid-template-areas: "l r" "b b"; }
+    .buttons { grid-template-columns: repeat(3, 1fr) !important; width: 100%; }
+  }
+  .joy { width: min(170px, 40vw); height: min(170px, 40vw); border-radius: 50%; border: 2px solid var(--line); background: radial-gradient(circle, #1f2430 0, #14171d 70%);
+         position: relative; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+  .joy::before, .joy::after { content: ""; position: absolute; background: var(--line); }
+  .joy::before { left: 50%; top: 12%; bottom: 12%; width: 1px; }
+  .joy::after { top: 50%; left: 12%; right: 12%; height: 1px; }
+  .joy .knob { position: absolute; left: 50%; top: 50%; width: 38%; height: 38%; transform-origin: center; translate: -50% -50%; border-radius: 50%;
+               background: var(--accent); opacity: .85; box-shadow: 0 2px 10px #0008; z-index: 1; pointer-events: none; }
+  .joy.active .knob { opacity: 1; }
+  .joyLabel { text-align: center; color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .buttons { display: grid; grid-template-columns: repeat(2, 120px); gap: 10px; }
+  button { font: inherit; color: var(--text); background: #232835; border: 1px solid var(--line); border-radius: 8px;
+           padding: 12px 8px; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  button:active, button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .hint { color: var(--dim); font-size: 12px; margin-top: 10px; text-align: center; }
+
+  .camgrid { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .camgrid { grid-template-columns: 1fr; } }
+  .video { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 3 / 2; max-height: 72vh; margin: 0 auto; }
+  .video img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .video img:not([src]) { visibility: hidden; }
+  /* Телефон (сенсорний екран): стіки біля відео. Портрет — під відео зліва й справа,
+     альбом — по боках від відео. На весь екран розгортається відео разом зі стіками. */
+  .stage { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "v"; }
+  .stage > .video { grid-area: v; width: min(100%, 72vh * 1.5); justify-self: center; }
+  .stage .padL { grid-area: l; } .stage .padR { grid-area: r; }
+  .stage .padL:empty, .stage .padR:empty { display: none; }
+  .stage.pads { grid-template-columns: 1fr 1fr; grid-template-areas: "v v" "l r"; gap: 12px 10px; justify-items: center; }
+  .stage.pads .joy { width: min(140px, 38vw); height: min(140px, 38vw); }
+  .stage.pads .joyLabel { font-size: 11px; }
+  @media (orientation: landscape) {
+    .stage.pads { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "l v r"; align-items: center; }
+    .stage.pads .joy { width: min(150px, 22vw, 42vh); height: min(150px, 22vw, 42vh); }
+  }
+  .stage:fullscreen { background: #000; padding: 8px; align-content: center; }
+  .stage:fullscreen > .video { width: min(100%, (100vh - 16px) * 1.5); max-height: none; border-radius: 0; }
+  @media (orientation: portrait) { .stage.pads:fullscreen > .video { width: min(100%, (100vh - min(140px, 38vw) - 60px) * 1.5); } }
+  .control.nopads { display: block; }
+  .control.nopads .buttons { margin: 0 auto; }
+  .video:fullscreen { max-height: none; border-radius: 0; aspect-ratio: auto; width: 100vw; height: 100vh; }
+  .camside { display: flex; flex-direction: column; gap: 14px; }
+  .camside h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+  .camside .grp { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .camside .btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .camside .btns button { padding: 6px 10px; font-size: 13px; }
+  .sl { display: grid; grid-template-columns: 92px 1fr 28px; align-items: center; gap: 8px; margin: 4px 0; color: var(--dim); font-size: 13px; }
+  .sl input[type=range] { width: 100%; accent-color: var(--accent); }
+  .sl b { color: var(--text); font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+  .sl select { width: 100%; padding: 4px 6px; font-size: 13px; }
+  .player { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0; }
+  .player button { padding: 10px 4px; font-size: 15px; }
+  .nowPlaying { font-size: 15px; font-weight: 600; min-height: 1.3em; }
+  .nowPlaying.idle { color: var(--dim); font-weight: 400; }
+  .playlist { position: relative; list-style: none; margin: 0 0 12px; padding: 0; max-height: 260px; overflow-y: auto;
+              border: 1px solid var(--line); border-radius: 8px; counter-reset: tr; }
+  .playlist li { counter-increment: tr; padding: 6px 10px; cursor: pointer; font-size: 13px; border-bottom: 1px solid var(--line); user-select: none; }
+  .playlist li:last-child { border-bottom: 0; }
+  .playlist li::before { content: counter(tr) "."; color: var(--dim); display: inline-block; width: 2.2em; font-variant-numeric: tabular-nums; }
+  .playlist li:hover { background: #232835; }
+  .playlist li.on { background: var(--accent); color: #fff; }
+  .playlist li.on::before { content: "♪"; color: #fff; }
+  .playlist .empty { color: var(--dim); cursor: default; }
+  .playlist .empty::before { content: none; }
+  button.honk { border-color: var(--warn); }
+  .presets { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .presets button { padding: 7px 6px; font-size: 13px; }
+  .presets button small { display: block; color: var(--dim); font-size: 11px; }
+  .presets button.on small { color: #fffc; }
+
+  /* ---------- HUD поверх відео ---------- */
+  .hud { position: absolute; inset: 0; pointer-events: none; font: 600 12px/1.3 ui-monospace, "SF Mono", Menlo, monospace;
+         color: #bfefff; text-shadow: 0 0 4px #000, 0 0 2px #000; letter-spacing: .03em; }
+  .hud[hidden] { display: none; }
+  .hud .box { position: absolute; background: #05101acc; border: 1px solid #4fd2ff44; border-radius: 6px; padding: 5px 8px; backdrop-filter: blur(2px); }
+  .hud { --k: 1; }
+  .hud .box, .hud .pitch, .hud .cross, .hud .warn { scale: var(--k); }
+  .hud .ln { display: inline-block; width: 8px; height: 8px; margin-left: 2px; border: 1px solid #4fd2ff66; border-radius: 2px; vertical-align: -1px; }
+  .hud .tl { left: 6px; top: 6px; transform-origin: top left; } .hud .tr { right: 6px; top: 6px; text-align: right; transform-origin: top right; }
+  .hud .bl { left: 6px; bottom: 6px; transform-origin: bottom left; } .hud .br { right: 6px; bottom: 6px; transform-origin: bottom right; }
+  .hud .dim { color: #7fa9bb; font-weight: 500; }
+  .hud .okc { color: #3cf09a; } .hud .badc { color: #ff6b6b; } .hud .warnc { color: #ffc14d; }
+  .hud .warn { position: absolute; left: 50%; top: 14%; translate: -50% 0; transform-origin: top center; white-space: nowrap; color: #ff6b6b; border: 1px solid #ff6b6b88; background: #2a0a0acc;
+               padding: 4px 12px; border-radius: 6px; font-size: 13px; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+  .hud .cross { position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; translate: -50% -50%; opacity: .5; }
+  .hud .pitch { position: absolute; right: 10px; top: 50%; translate: 0 -50%; height: 46%; width: 34px; transform-origin: right center; }
+  .hud .pitch .scale { position: absolute; right: 0; top: 0; bottom: 0; width: 10px;
+         background: repeating-linear-gradient(to bottom, #bfefff99 0 1px, transparent 1px 12.5%); border-right: 2px solid #bfefff99; }
+  .hud .pitch .mark { position: absolute; right: 12px; translate: 0 -50%; color: #ffd36b; transition: top .2s; white-space: nowrap; }
+  .hud .wheels { display: grid; grid-template-columns: 16px 30px 16px; grid-template-rows: 40px 40px; gap: 4px 6px; justify-items: center; margin-top: 4px; }
+  .hud .wh { position: relative; width: 12px; height: 40px; background: #ffffff1a; border-radius: 3px; overflow: hidden; }
+  .hud .wh i { position: absolute; left: 0; right: 0; transition: top .15s, height .15s; }
+  .hud .chassis { grid-column: 2; grid-row: 1 / 3; width: 26px; height: 100%; border: 1.5px solid #bfefff88; border-radius: 5px; }
+  .hud .gauge { width: 132px; height: 78px; display: block; }
+  .hud .gauge text { fill: #bfefff; font: 700 20px ui-monospace, Menlo, monospace; text-anchor: middle; }
+  .hud .gauge .lbl { font-size: 9px; font-weight: 500; fill: #7fa9bb; }
+  .vctl { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-top: 12px; }
+  .vctl label { display: flex; align-items: center; gap: 8px; color: var(--dim); }
+  .vctl input[type=range] { width: 160px; accent-color: var(--accent); }
+  .vctl button { padding: 8px 12px; }
+  select { font: inherit; color: var(--text); background: #232835; border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  .tabs { display: inline-flex; margin-left: 8px; vertical-align: middle; text-transform: none; letter-spacing: 0; }
+  .tabs button { padding: 2px 10px; font-size: 12px; border-radius: 0; }
+  .tabs button:first-child { border-radius: 6px 0 0 6px; } .tabs button:last-child { border-radius: 0 6px 6px 0; }
+  .carOnly.off { opacity: .45; }
+  .carOnly.off h2::after { content: " · немає зв'язку з машинкою"; text-transform: none; letter-spacing: 0; color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ESP32 Car</h1>
+  <span id="conn" class="pill">з'єднання…</span>
+  <span id="link" class="pill">машинка…</span>
+  <span id="cam" class="pill">камера…</span>
+  <span id="gwPill" class="pill" hidden></span>
+  <button id="takeBtn" class="take" hidden>🙋 Попросити керування</button>
+  <span class="up" id="up">—</span>
+  <a id="logout" class="muted" href="/logout" hidden>вийти</a>
+</header>
+
+<main>
+  <section class="card wide">
+    <h2>Камера</h2>
+    <div class="camgrid">
+      <div>
+        <div class="stage" id="stage">
+        <div class="padL" id="padL"></div>
+        <div class="video" id="video">
+          <img id="stream" alt="">
+          <div class="gwAsk" id="gwAsk" hidden></div>
+          <div class="hud" id="hud">
+            <svg class="cross" viewBox="0 0 36 36"><path d="M18 4v9M18 23v9M4 18h9M23 18h9" stroke="#bfefff" stroke-width="1.5"/><circle cx="18" cy="18" r="1.5" fill="#bfefff"/></svg>
+            <div class="warn" id="hudWarn" hidden>НЕМАЄ ЗВ'ЯЗКУ З МАШИНКОЮ</div>
+            <div class="box tl"><div id="hudCam">—</div><div class="dim" id="hudNet">—</div></div>
+            <div class="box tr"><div id="hudPad">—</div><div class="dim" id="hudMusic"></div><div id="hudSens"></div></div>
+            <div class="pitch"><div class="scale"></div><div class="mark" id="hudPitch" style="top:50%">◀ 90°</div></div>
+            <div class="box bl">
+              <div class="dim">МОТОРИ</div>
+              <div class="wheels">
+                <div class="wh" data-m="0"><i></i></div><div class="chassis"></div><div class="wh" data-m="2"><i></i></div>
+                <div class="wh" data-m="1"><i></i></div><div class="wh" data-m="3"><i></i></div>
+              </div>
+            </div>
+            <div class="box br">
+              <svg class="gauge" viewBox="0 0 132 78">
+                <path d="M14 70 A52 52 0 0 1 118 70" fill="none" stroke="#ffffff22" stroke-width="8" stroke-linecap="round"/>
+                <path id="hudArc" d="M14 70 A52 52 0 0 1 118 70" fill="none" stroke="#4fd2ff" stroke-width="8" stroke-linecap="round"
+                      pathLength="100" stroke-dasharray="0 100"/>
+                <g id="hudDir" transform="translate(66 34)" opacity="0"><path d="M0 -12 L7 4 L0 0 L-7 4 Z" fill="#ffd36b"/></g>
+                <text x="66" y="64" id="hudSpd">0</text>
+                <text x="66" y="77" class="lbl">ШВИДКІСТЬ %</text>
+                <text x="14" y="16" class="lbl" id="hudRot" style="font-size:14px;fill:#ffd36b"></text>
+              </svg>
+            </div>
+          </div>
+        </div>
+        <div class="padR" id="padR"></div>
+        </div>
+        <div class="vctl">
+          <button id="videoBtn" class="on">Відео</button>
+          <button id="hudBtn" class="on">HUD</button>
+          <button id="fullBtn">⛶ На весь екран</button>
+          <a id="snap" class="muted" target="_blank">кадр ↗</a>
+        </div>
+      </div>
+
+      <aside class="camside">
+        <div class="grp">
+          <h3>Вигляд</h3>
+          <div class="sl"><span>Підсвітка</span><input type="range" id="light" min="0" max="255" step="5" value="0"><b id="lightVal">0</b></div>
+          <div class="sl"><span>Роздільність</span>
+            <select id="res">
+              <option value="1">160×120</option><option value="4">240×176</option><option value="6">320×240</option>
+              <option value="8">400×296</option><option value="9">480×320</option><option value="10">640×480</option>
+            </select><span></span>
+          </div>
+          <div class="btns" style="margin-top:6px">
+            <button id="vflip">⇅ Перевернути</button>
+            <button id="hmirror">⇆ Дзеркально</button>
+          </div>
+        </div>
+        <div class="grp">
+          <h3>Пресети</h3>
+          <div class="presets" id="presets"></div>
+        </div>
+        <div class="grp">
+          <h3>Зображення</h3>
+          <div id="imgParams"></div>
+          <div class="btns" style="margin-top:8px"><button id="imgReset">↺ Скинути</button></div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>Керування</h2>
+    <div class="control">
+      <div class="jl">
+        <div class="joy" id="joyL"><div class="knob"></div></div>
+        <div class="joyLabel">↕ вперед / назад, ↔ розворот</div>
+      </div>
+      <div class="buttons">
+        <button data-hold="S 1">Серво ▲</button>
+        <button data-cmd="C">Серво в центр</button>
+        <button data-hold="S -1">Серво ▼</button>
+        <button id="slow">Повільно</button>
+        <button data-cmd="M">♪ Грати / далі</button>
+        <button data-horn class="honk">📯 Гудок</button>
+      </div>
+      <div class="jr">
+        <div class="joy" id="joyR"><div class="knob"></div></div>
+        <div class="joyLabel">↔ боком, ↕ серво</div>
+      </div>
+    </div>
+    <div class="hint">Клавіатура: W/S — вперед/назад, A/D — розворот, Q/E — боком, R/F — серво, Shift — повільно, L — підсвітка, B (тримати) — гудок, H — HUD</div>
+    <div class="hint">Геймпад PS3: лівий стік ↕ — вперед/назад, ↔ — розворот, L2/R2 — рух боком (сильніше тиснеш — швидше), правий стік ↕ — серво,
+      R3 — серво в центр, хрестовина — фіксовані рухи, L1 (тримати) — повільно, R1 — підсвітка,
+      △ — наступний пресет камери, □ / ○ — попередня / наступна мелодія, ✕ (тримати) — гудок,
+      START — музика / наступний трек, SELECT — стоп музики</div>
+  </section>
+
+  <section class="card carOnly">
+    <h2>Мотори</h2>
+    <div class="car">
+      <div class="wheel" data-m="0"><span class="num"></span><div class="track"><div class="fill"></div></div></div>
+      <div class="body">▲</div>
+      <div class="wheel" data-m="2"><div class="track"><div class="fill"></div></div><span class="num"></span></div>
+      <div class="wheel" data-m="1"><span class="num"></span><div class="track"><div class="fill"></div></div></div>
+      <div class="wheel" data-m="3"><div class="track"><div class="fill"></div></div><span class="num"></span></div>
+    </div>
+  </section>
+
+  <section class="card carOnly">
+    <h2>Серво</h2>
+    <svg viewBox="0 0 200 115" width="100%" style="max-height:150px">
+      <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#2a2f3a" stroke-width="12" stroke-linecap="round"/>
+      <line id="needle" x1="100" y1="100" x2="100" y2="30" stroke="#4f9dff" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="100" cy="100" r="6" fill="#4f9dff"/>
+      <text x="14" y="114" fill="#8b93a5" font-size="10">0°</text>
+      <text x="172" y="114" fill="#8b93a5" font-size="10">180°</text>
+    </svg>
+    <div class="row">Кут <b id="servo">—</b></div>
+  </section>
+
+  <section class="card carOnly" id="sensCard" hidden>
+    <h2>Датчики</h2>
+    <div class="row">Ультразвук <b id="usDist">—</b></div>
+    <div class="lineBars" id="lineBars">
+      <div><i></i><span>L</span><b>—</b></div><div><i></i><span>M</span><b>—</b></div><div><i></i><span>R</span><b>—</b></div>
+    </div>
+    <div class="muted" style="font-size:12px">датчик лінії: сирі значення 0…4095</div>
+  </section>
+
+  <section class="card carOnly" id="ps3Card" hidden>
+    <h2>Контролер PS3</h2>
+    <div class="kv">
+      <span>Стан</span><span id="ps3">—</span>
+      <span>Батарея</span><span id="bat">—</span>
+    </div>
+    <div class="sticks">
+      <div><div class="stick"><div class="dot" id="stickL"></div></div><small>лівий</small></div>
+      <div><div class="stick"><div class="dot" id="stickR"></div></div><small>правий</small></div>
+    </div>
+  </section>
+
+  <section class="card carOnly">
+    <h2>Плеєр</h2>
+    <div class="nowPlaying idle" id="track">—</div>
+    <div class="player">
+      <button data-cmd="M p" title="Попередня (□ на геймпаді)">⏮</button>
+      <button data-cmd="M" title="Грати / наступна (○ на геймпаді)">▶ ⏭</button>
+      <button data-cmd="X" title="Стоп (SELECT)">■</button>
+      <button data-horn class="honk" title="Гудок (✕ на геймпаді, B на клавіатурі)">📯</button>
+    </div>
+    <ol class="playlist" id="playlist"><li class="empty">список завантажується…</li></ol>
+    <div class="kv">
+      <span>Остання клавіша</span><span id="irKey">—</span>
+      <span>Натиснута</span><span id="irAgo">—</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Система <span class="tabs" data-tabs><button data-dev="cam" class="on">камера</button><button data-dev="car">машинка</button></span></h2>
+    <div class="row">CPU ядро 0 <b id="cpu0">—</b></div><div class="bar"><div id="cpu0b"></div></div>
+    <div class="row">CPU ядро 1 <b id="cpu1">—</b></div><div class="bar"><div id="cpu1b"></div></div>
+    <div class="kv">
+      <span>Працює</span><span id="devUp">—</span>
+      <span>Вільна пам'ять</span><span id="heap">—</span>
+      <span>Мінімум з запуску</span><span id="heapMin">—</span>
+      <span>Найбільший блок</span><span id="heapBlk">—</span>
+    </div>
+    <canvas id="chart" width="600" height="140"></canvas>
+    <div class="legend"><span><i style="background:#4f9dff"></i>CPU 0</span><span><i style="background:#b57cff"></i>CPU 1</span><span><i style="background:#3ccf8e"></i>пам'ять</span><span>60 с</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Мережа і зв'язок</h2>
+    <div class="kv">
+      <span>Wi-Fi камери</span><span id="wifiMode">—</span>
+      <span id="wifiLbl">Сигнал</span><span id="wifiVal">—</span>
+      <span>Розривів з роутером</span><span id="drops">—</span>
+      <span>Відкритих сторінок</span><span id="viewers">—</span>
+      <span>Глядачів відео</span><span id="vclients">—</span>
+      <span>Кадрів/с</span><span id="fps">—</span>
+      <span>Дані від машинки</span><span id="linkAge">—</span>
+      <span>Пошкоджених рядків</span><span id="linkBad">—</span>
+    </div>
+  </section>
+
+  <section class="card" id="fwCard">
+    <h2>Прошивка машинки</h2>
+    <div class="kv">
+      <span>Поточна</span><span id="fwId">—</span>
+      <span>Стан</span><span id="otaState">—</span>
+    </div>
+    <div class="bar"><div id="otaBar"></div></div>
+    <div class="btns" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="file" id="otaFile" accept=".bin" style="max-width:100%;color:var(--dim)">
+      <button id="otaBtn" disabled>Залити</button>
+    </div>
+    <div class="hint" style="text-align:left">Файл <code>esp32_car.ino.bin</code> (Arduino IDE: Sketch → Export Compiled Binary, схема Minimal SPIFFS)
+      або <code>tools/ota_car.sh</code>. Камера передає його машинці по дроту; поки триває оновлення, мотори вимкнені.</div>
+  </section>
+
+  <section class="card wide">
+    <h2>Задачі FreeRTOS <span class="tabs" data-tabs><button data-dev="cam" class="on">камера</button><button data-dev="car">машинка</button></span></h2>
+    <div class="scroll"><table>
+      <thead><tr>
+        <th data-k="0">Задача</th><th data-k="1">Ядро</th><th data-k="2">Пріоритет</th>
+        <th data-k="3">Вільно стеку, Б</th><th data-k="4">CPU, %</th>
+      </tr></thead>
+      <tbody id="tasks"></tbody>
+    </table></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const IR_KEYS = { 0x46: "▲", 0x15: "▼", 0x44: "◀", 0x43: "▶", 0x40: "OK", 0x16: "1", 0x19: "2", 0x0D: "3",
+  0x0C: "4", 0x18: "5", 0x5E: "6", 0x08: "7", 0x1C: "8", 0x5A: "9", 0x52: "0", 0x42: "*", 0x4A: "#" };
+const BATTERY = { 1: "вимикається", 2: "майже сіла", 3: "низький", 4: "високий", 5: "повна", 0xEE: "заряджається" };
+// камера шле метрики 5 разів/с, машинка (системні) — 1 раз/с: в обох історія = 60 с
+const HIST = { cam: 300, car: 60 };
+const hist = { cam: { c0: [], c1: [], heap: [] }, car: { c0: [], c1: [], heap: [] } };
+let dev = "cam", sortKey = 4, sortDesc = true, last = null, lastCarUp = -1;
+
+function fmtUptime(ms) {
+  let s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return `${h ? h + " год " : ""}${m} хв ${s % 60} с`;
+}
+const kb = b => (b / 1024).toFixed(1) + " КБ";
+
+function pushHist(name, sys) {
+  const h = hist[name];
+  h.c0.push(sys.cpu[0] / 10); h.c1.push(sys.cpu[1] / 10); h.heap.push(sys.heap.free);
+  for (const a of Object.values(h)) if (a.length > HIST[name]) a.shift();
+}
+
+function drawChart() {
+  const c = $("chart"), g = c.getContext("2d"), W = c.width, H = c.height, h = hist[dev], N = HIST[dev];
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = "#2a2f3a"; g.lineWidth = 1;
+  for (const y of [0.25, 0.5, 0.75]) { g.beginPath(); g.moveTo(0, H * y); g.lineTo(W, H * y); g.stroke(); }
+  const maxHeap = Math.max(...h.heap, 1);
+  const line = (arr, max, color) => {
+    if (arr.length < 2) return;
+    g.strokeStyle = color; g.lineWidth = 2; g.beginPath();
+    arr.forEach((v, i) => {
+      const x = W - (arr.length - 1 - i) * (W / (N - 1)), y = H - 2 - (v / max) * (H - 4);
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    });
+    g.stroke();
+  };
+  line(h.heap, maxHeap * 1.1, "#3ccf8e");
+  line(h.c0, 100, "#4f9dff");
+  line(h.c1, 100, "#b57cff");
+}
+
+function renderTasks(tasks) {
+  const rows = [...(tasks || [])].sort((a, b) => {
+    const x = a[sortKey], y = b[sortKey];
+    return (typeof x === "string" ? x.localeCompare(y) : x - y) * (sortDesc ? -1 : 1);
+  });
+  $("tasks").innerHTML = rows.length ? rows.map(t =>
+    `<tr><td>${t[0]}</td><td>${t[1] < 0 ? "—" : t[1]}</td><td>${t[2]}</td>` +
+    `<td class="${t[3] < 512 ? "low" : ""}">${t[3]}</td><td>${(t[4] / 10).toFixed(1)}</td></tr>`).join("")
+    : `<tr><td class="muted" colspan="5">немає даних</td></tr>`;
+}
+document.querySelectorAll("th").forEach(th => th.onclick = () => {
+  const k = +th.dataset.k;
+  sortDesc = sortKey === k ? !sortDesc : k !== 0;
+  sortKey = k; if (last) renderSystem(last);
+});
+document.querySelectorAll("[data-tabs] button").forEach(b => b.onclick = () => {
+  dev = b.dataset.dev;
+  document.querySelectorAll("[data-tabs] button").forEach(x => x.classList.toggle("on", x.dataset.dev === dev));
+  if (last) renderSystem(last);
+});
+
+function setStick(el, x, y) {
+  el.style.left = (50 + x / 128 * 45) + "%";
+  el.style.top = (50 + y / 128 * 45) + "%";
+}
+
+// Блок "Система" і таблиця задач — для вибраного пристрою
+function renderSystem(d) {
+  const sys = dev === "cam" ? d.cam : (d.car && d.car.s);
+  const set = (id, v) => $(id).textContent = v;
+  if (!sys) {
+    ["cpu0", "cpu1", "devUp", "heap", "heapMin", "heapBlk"].forEach(id => set(id, "—"));
+    $("cpu0b").style.width = $("cpu1b").style.width = "0";
+    renderTasks(null); drawChart(); return;
+  }
+  const c0 = sys.cpu[0] / 10, c1 = sys.cpu[1] / 10;
+  set("cpu0", c0.toFixed(1) + " %"); $("cpu0b").style.width = c0 + "%";
+  set("cpu1", c1.toFixed(1) + " %"); $("cpu1b").style.width = c1 + "%";
+  set("devUp", fmtUptime(sys.up));
+  set("heap", kb(sys.heap.free)); set("heapMin", kb(sys.heap.min)); set("heapBlk", kb(sys.heap.blk));
+  renderTasks(sys.tasks); drawChart();
+}
+
+function renderCar(f) {
+  document.querySelectorAll(".carOnly").forEach(c => c.classList.toggle("off", !f));
+  if (!f) return;
+  document.querySelectorAll(".wheel").forEach(w => {
+    const v = f.motor[+w.dataset.m], el = w.querySelector(".fill"), h = Math.abs(v) / 255 * 50;
+    el.style.height = h + "%";
+    el.style.top = v >= 0 ? (50 - h) + "%" : "50%";
+    el.style.background = v >= 0 ? "var(--ok)" : "var(--warn)";
+    w.querySelector(".num").innerHTML = `M${+w.dataset.m + 1}<small>${v}</small>`;
+  });
+  $("sensCard").hidden = f.line === undefined;
+  if (f.line) {
+    $("usDist").textContent = f.us ? (f.us / 10).toFixed(0) + " см" : "немає відлуння";
+    document.querySelectorAll("#lineBars > div").forEach((d, i) => {
+      const v = f.line[i], g = Math.round(v / 4095 * 255);
+      d.querySelector("i").style.background = `rgb(${g},${g},${g})`;
+      d.querySelector("b").textContent = v;
+    });
+  }
+  const a = (180 - f.servo) * Math.PI / 180;
+  $("needle").setAttribute("x2", 100 + 70 * Math.cos(a));
+  $("needle").setAttribute("y2", 100 - 70 * Math.sin(a));
+  $("servo").textContent = f.servo + "°";
+
+  const p = f.ps3;
+  $("ps3Card").hidden = !p;
+  if (p) {
+    $("ps3").innerHTML = p.on ? '<span style="color:var(--ok)">під\'єднаний</span>' : '<span class="muted">немає</span>';
+    $("bat").textContent = p.on ? (BATTERY[p.bat] || "—") : "—";
+    setStick($("stickL"), p.lx, p.ly);
+    setStick($("stickR"), p.rx, p.ry);
+  }
+  renderPlayer(f.music);
+  $("irKey").textContent = f.ir.ago < 0 ? "—" : (IR_KEYS[f.ir.key] || "0x" + f.ir.key.toString(16));
+  $("irAgo").textContent = f.ir.ago < 0 ? "—" : f.ir.ago < 1000 ? "щойно" : Math.round(f.ir.ago / 1000) + " с тому";
+}
+
+let userTouch = 0;   // поки користувач крутить повзунок — не перезаписувати його значення
+function render(d) {
+  last = d;
+  const cam = d.cam, v = cam.video;
+  $("up").textContent = "камера працює " + fmtUptime(cam.up);
+
+  const lk = $("link");
+  lk.textContent = d.link.ok ? "машинка на зв'язку" : "машинка не відповідає";
+  lk.className = "pill " + (d.link.ok ? "ok" : "bad");
+  $("linkBad").textContent = d.link.bad ?? "—";
+  $("linkAge").textContent = d.link.age < 0 ? "ще не було" : d.link.age < 1000 ? "щойно" : Math.round(d.link.age / 1000) + " с тому";
+
+  pushHist("cam", cam);
+  if (d.car && d.car.s && d.car.s.up !== lastCarUp) { lastCarUp = d.car.s.up; pushHist("car", d.car.s); }
+  renderSystem(d);
+  renderCar(d.car && d.car.f);
+
+  if (cam.wifi.mode === "STA") {
+    $("wifiMode").textContent = "роутер"; $("wifiLbl").textContent = "Сигнал";
+    $("wifiVal").textContent = cam.wifi.rssi + " dBm";
+    $("drops").textContent = cam.wifi.drops ? `${cam.wifi.drops} (код ${cam.wifi.reason})` : "0";
+  } else {
+    $("wifiMode").textContent = "точка доступу"; $("wifiLbl").textContent = "Пристроїв у мережі";
+    $("wifiVal").textContent = cam.wifi.sta; $("drops").textContent = "—";
+  }
+  $("viewers").textContent = cam.ws;
+  $("vclients").textContent = v.clients;
+  $("fps").textContent = v.fps.toFixed(1);
+
+  if (Date.now() - userTouch > 1500) { $("light").value = v.light; $("lightVal").textContent = v.light; }
+  if (document.activeElement !== $("res")) $("res").value = v.fs;
+  [...$("res").options].forEach(o => o.disabled = +o.value > v.max);
+  $("vflip").classList.toggle("on", !!v.vflip);
+  $("hmirror").classList.toggle("on", !!v.hmirror);
+  renderImg(cam.img);
+  if (cam.preset !== undefined && Date.now() - imgTouch > 1500 && cam.preset !== activePreset) setPreset(cam.preset);
+  renderOta(d);
+  renderHud(d);
+}
+
+// ---------- відео ----------
+// Окремий сервер на порту 81. Коли вкладка прихована — відключаємось (місць для глядачів лише 2).
+// Через інтернет сторінку віддає посередник (gateway/server.js): відео й кадр — з нього ж
+const streamUrl = window.GW ? "/stream" : `http://${location.hostname}:81/stream`;
+$("snap").href = window.GW ? "/capture" : `http://${location.hostname}:81/capture`;
+let videoOn = true, retry = null;
+// Стан відео — таблетка "камера" в заголовку
+function camPill(text, cls) { $("cam").textContent = text; $("cam").className = "pill" + (cls ? " " + cls : ""); }
+function videoStart() {
+  clearTimeout(retry);
+  camPill("камера…");
+  $("stream").src = streamUrl + "?t=" + Date.now();
+}
+function videoStop(text, cls) {
+  clearTimeout(retry);
+  $("stream").removeAttribute("src");
+  camPill(text, cls);
+}
+$("stream").onload = () => camPill("камера", "ok");      // прийшов кадр
+$("stream").onerror = () => {
+  if (!videoOn || document.hidden || !$("stream").getAttribute("src")) return;
+  videoStop("камера: немає відео", "bad");
+  retry = setTimeout(videoStart, 2000);
+};
+$("videoBtn").onclick = () => {
+  videoOn = !videoOn; $("videoBtn").classList.toggle("on", videoOn);
+  videoOn ? videoStart() : videoStop("камера вимкнена");
+};
+document.addEventListener("visibilitychange", () => {
+  if (!videoOn) return;
+  document.hidden ? videoStop("камера: пауза") : videoStart();
+});
+
+// ---------- налаштування зображення ----------
+const IMG = [
+  { k: "bright",   name: "Яскравість",  min: -2, max: 2 },
+  { k: "contrast", name: "Контраст",    min: -2, max: 2 },
+  { k: "sat",      name: "Насиченість", min: -2, max: 2 },
+  { k: "sharp",    name: "Різкість",    min: -2, max: 2 },
+  { k: "ae",       name: "Експозиція",  min: -2, max: 2 },
+  { k: "gain",     name: "Підсилення",  min: 0,  max: 6 },
+  { k: "quality",  name: "Стиснення",   min: 8,  max: 30, hint: "менше — якісніше, більше — легше для Wi-Fi" },
+  { k: "effect",   name: "Ефект",  opts: ["звичайно", "негатив", "ч/б", "червоний", "зелений", "синій", "сепія"] },
+  { k: "wb",       name: "Баланс білого", opts: ["авто", "сонце", "хмарно", "офіс", "дім"] },
+];
+// Пресети зберігає й застосовує сама камера (щоб їх перемикав і геймпад, кнопка △):
+// значення — у esp32_camera/camera_ctl.cpp, тут лише назви в тому самому порядку.
+const PRESETS = [
+  { name: "Стандарт",  sub: "як із заводу" },
+  { name: "Соковито",  sub: "яскраві кольори" },
+  { name: "Чітко",     sub: "деталі, контраст" },
+  { name: "Темрява",   sub: "слабке світло" },
+  { name: "Нуар",      sub: "чорно-біле кіно" },
+  { name: "Ретро",     sub: "сепія" },
+  { name: "Нічне бачення", sub: "зелений відтінок" },
+  { name: "Швидко",    sub: "менші кадри" },
+];
+let imgTouch = 0, activePreset = -1;
+
+const imgBox = $("imgParams");
+IMG.forEach(c => {
+  const row = document.createElement("div");
+  row.className = "sl"; row.dataset.k = c.k; row.hidden = true;
+  if (c.hint) row.title = c.hint;
+  row.innerHTML = c.opts
+    ? `<span>${c.name}</span><select>${c.opts.map((o, i) => `<option value="${i}">${o}</option>`).join("")}</select><span></span>`
+    : `<span>${c.name}</span><input type="range" min="${c.min}" max="${c.max}" step="1"><b></b>`;
+  const ctl = row.querySelector("input, select");
+  ctl.addEventListener(c.opts ? "change" : "input", () => {
+    imgTouch = Date.now();
+    if (!c.opts) row.querySelector("b").textContent = ctl.value;
+    send(`P ${c.k} ${ctl.value}`);
+    setPreset(-1);
+  });
+  imgBox.appendChild(row);
+});
+
+function renderImg(img) {
+  if (!img || Date.now() - imgTouch < 1500) return;
+  IMG.forEach(c => {
+    const row = imgBox.querySelector(`[data-k="${c.k}"]`);
+    row.hidden = !(c.k in img);              // параметр, який сенсор не підтримує, не показуємо
+    if (row.hidden) return;
+    const ctl = row.querySelector("input, select");
+    if (document.activeElement !== ctl) ctl.value = img[c.k];
+    if (!c.opts) row.querySelector("b").textContent = img[c.k];
+  });
+}
+
+function setPreset(i) {
+  activePreset = i;
+  document.querySelectorAll("#presets button").forEach((b, k) => b.classList.toggle("on", k === i));
+}
+PRESETS.forEach((pr, i) => {
+  const b = document.createElement("button");
+  b.innerHTML = `${pr.name}<small>${pr.sub}</small>`;
+  b.onclick = () => { imgTouch = Date.now(); send("Q " + i); setPreset(i); };
+  $("presets").appendChild(b);
+});
+$("imgReset").onclick = () => { imgTouch = Date.now(); send("Q 0"); setPreset(0); };
+
+// ---------- плеєр ----------
+// Список мелодій машинка шле камері раз на 5 с; сторінка бере його з /car/tracks
+let tracks = [], tracksAsk = 0, playing = -1;
+function loadTracks(n) {
+  if ((tracks.length === n && n) || Date.now() - tracksAsk < 3000) return;
+  tracksAsk = Date.now();
+  fetch("/car/tracks", { cache: "no-store" }).then(r => r.json()).then(j => {
+    if (!j.tracks) return;
+    tracks = j.tracks;
+    const ol = $("playlist");
+    ol.innerHTML = "";
+    tracks.forEach((name, i) => {
+      const li = document.createElement("li");
+      li.textContent = name;
+      li.title = "Грати";
+      li.onclick = () => send("M " + i);
+      ol.appendChild(li);
+    });
+    playing = -2;                              // перемалювати підсвічування
+  }).catch(() => {});
+}
+function renderPlayer(m) {
+  loadTracks(m.n);
+  const t = $("track");
+  t.textContent = m.track >= 0 ? `♪ ${m.track + 1}. ${m.name}` : "тиша";
+  t.classList.toggle("idle", m.track < 0);
+  document.querySelectorAll("button[data-horn]").forEach(b => b.classList.toggle("on", !!m.horn || ctl.horn > 0));
+  if (m.track === playing) return;
+  playing = m.track;
+  const items = $("playlist").children;
+  for (let i = 0; i < items.length; i++) items[i].classList.toggle("on", i === m.track);
+  const cur = items[m.track];
+  // Прокрутити лише сам список (scrollIntoView тягнув би за собою всю сторінку)
+  if (cur && !cur.classList.contains("empty")) {
+    const ol = $("playlist");
+    if (cur.offsetTop < ol.scrollTop) ol.scrollTop = cur.offsetTop;
+    else if (cur.offsetTop + cur.offsetHeight > ol.scrollTop + ol.clientHeight)
+      ol.scrollTop = cur.offsetTop + cur.offsetHeight - ol.clientHeight;
+  }
+}
+
+// ---------- HUD ----------
+let hudOn = localStorage.getItem("hud") !== "0";
+function applyHud() { $("hud").hidden = !hudOn; $("hudBtn").classList.toggle("on", hudOn); localStorage.setItem("hud", hudOn ? "1" : "0"); }
+$("hudBtn").onclick = () => { hudOn = !hudOn; applyHud(); };
+applyHud();
+$("fullBtn").onclick = () => document.fullscreenElement ? document.exitFullscreen()
+  : (padsOn ? $("stage") : $("video")).requestFullscreen().catch(() => {});
+
+// HUD зменшується разом із відео (телефон, альбомна орієнтація): 1 — повний розмір
+const hudFit = () => {
+  const r = $("video").getBoundingClientRect();
+  if (!r.width) return;
+  const k = Math.max(0.55, Math.min(1, r.width / 640, r.height / 440));
+  $("hud").style.setProperty("--k", k.toFixed(3));
+};
+new ResizeObserver(hudFit).observe($("video"));
+
+// Сенсорний екран — стіки переносяться з картки «Керування» до відео
+const touchMq = matchMedia("(pointer: coarse)");
+let padsOn = false;
+function placePads() {
+  padsOn = touchMq.matches;
+  const jl = document.querySelector(".jl"), jr = document.querySelector(".jr"), control = document.querySelector(".control");
+  if (padsOn) { $("padL").appendChild(jl); $("padR").appendChild(jr); }
+  else { control.prepend(jl); control.appendChild(jr); }
+  $("stage").classList.toggle("pads", padsOn);
+  control.classList.toggle("nopads", padsOn);
+}
+touchMq.addEventListener("change", placePads);
+placePads();
+
+const PS3_BAT = { 1: "▯▯▯▯", 2: "▮▯▯▯", 3: "▮▮▯▯", 4: "▮▮▮▯", 5: "▮▮▮▮", 0xEE: "⚡" };
+function renderHud(d) {
+  if (!hudOn) return;
+  const cam = d.cam, v = cam.video, f = d.car && d.car.f;
+  const rssi = cam.wifi.mode === "STA" ? cam.wifi.rssi : null;
+  const rc = rssi === null ? "" : rssi > -60 ? "okc" : rssi > -72 ? "warnc" : "badc";
+  $("hudCam").innerHTML = `● ${v.res} · ${v.fps.toFixed(0)} FPS`;
+  $("hudNet").innerHTML = (rssi === null ? "AP" : `WIFI <span class="${rc}">${rssi} dBm</span>`) +
+    ` · LINK <span class="${d.link.ok ? "okc" : "badc"}">${d.link.ok ? "OK" : "—"}</span>`;
+  $("hudWarn").hidden = !!d.link.ok;
+  if (!f) return;
+
+  const p = f.ps3;
+  $("hudPad").innerHTML = !p ? "" : p.on ? `🎮 <span class="okc">PS3</span> ${PS3_BAT[p.bat] || ""}` : `🎮 <span class="dim">PS3 —</span>`;
+  $("hudMusic").textContent = f.music.track >= 0 ? `♪ ${f.music.name}` : "";
+  if (f.line) {
+    const us = f.us ? `${(f.us / 10).toFixed(0)} см` : "—";
+    const uc = !f.us ? "dim" : f.us < 200 ? "badc" : f.us < 500 ? "warnc" : "okc";
+    const sq = f.line.map(v => { const g = Math.round(v / 4095 * 255); return `<i class="ln" style="background:rgb(${g},${g},${g})"></i>`; }).join("");
+    $("hudSens").innerHTML = `📏 <span class="${uc}">${us}</span> ${sq}`;
+  }
+
+  $("hudPitch").style.top = (100 - f.servo / 180 * 100) + "%";
+  $("hudPitch").textContent = `◀ ${f.servo}°`;
+
+  const m = f.motor;
+  document.querySelectorAll("#hud .wh").forEach(w => {
+    const val = m[+w.dataset.m], h = Math.abs(val) / 255 * 50, bar = w.querySelector("i");
+    bar.style.height = h + "%";
+    bar.style.top = val >= 0 ? (50 - h) + "%" : "50%";
+    bar.style.background = val >= 0 ? "#3cf09a" : "#ffc14d";
+  });
+
+  // Зворотне змішування (motors.cpp: m = y+x+r, y-x+r, y-x-r, y+x-r для ЛП, ЛЗ, ПП, ПЗ)
+  const y = (m[0] + m[1] + m[2] + m[3]) / 4, x = (m[0] - m[1] - m[2] + m[3]) / 4, r = (m[0] + m[1] - m[2] - m[3]) / 4;
+  const spd = Math.round(Math.min(255, Math.max(...m.map(Math.abs))) / 255 * 100);
+  $("hudSpd").textContent = spd;
+  $("hudArc").setAttribute("stroke-dasharray", `${spd} 100`);
+  $("hudArc").setAttribute("opacity", spd ? 1 : 0);
+  $("hudArc").setAttribute("stroke", spd > 80 ? "#ff6b6b" : spd > 50 ? "#ffc14d" : "#4fd2ff");
+  const moving = Math.hypot(x, y) > 20;
+  $("hudDir").setAttribute("opacity", moving ? 1 : 0);
+  if (moving) $("hudDir").setAttribute("transform", `translate(66 34) rotate(${Math.atan2(x, y) * 180 / Math.PI})`);
+  $("hudRot").textContent = Math.abs(r) > 20 ? (r > 0 ? "↻" : "↺") : "";
+}
+
+// ---------- оновлення прошивки машинки ----------
+const OTA_TEXT = { idle: "—", recv: "камера приймає файл", start: "машинка готується", send: "передача машинці",
+                   verify: "машинка перевіряє", done: "готово, машинка перезапустилась", error: "помилка" };
+let otaUploading = false;
+function renderOta(d) {
+  const o = d.cam && d.carota;   // поле від камери
+  const fw = d.car && d.car.s && d.car.s.fw;
+  if (fw) $("fwId").textContent = fw + (d.car.s.slot ? ` (${d.car.s.slot})` : "");
+  if (!o || otaUploading) return;
+  const busy = !["idle", "done", "error"].includes(o.st);
+  let t = OTA_TEXT[o.st] || o.st;
+  if (busy) t += ` · ${o.pct}%` + (o.st === "send" ? ` · ${Math.round(o.baud / 1000)} кбод` : "") + ` · ${o.secs} с`;
+  if (o.st === "done") t += ` за ${o.secs} с`;
+  if (o.st === "error") t += `: ${o.msg}`;
+  $("otaState").textContent = t;
+  $("otaState").style.color = o.st === "error" ? "var(--bad)" : o.st === "done" ? "var(--ok)" : "";
+  $("otaBar").style.width = (o.st === "idle" ? 0 : o.pct) + "%";
+  $("otaBtn").disabled = busy || !$("otaFile").files.length;
+}
+$("otaFile").onchange = () => { $("otaBtn").disabled = !$("otaFile").files.length; };
+$("otaBtn").onclick = () => {
+  const f = $("otaFile").files[0];
+  if (!f || !confirm(`Залити ${f.name} (${(f.size / 1024).toFixed(0)} КБ) у машинку?`)) return;
+  const x = new XMLHttpRequest();
+  otaUploading = true; $("otaBtn").disabled = true;
+  x.upload.onprogress = e => {
+    const p = Math.round(e.loaded / e.total * 100);
+    $("otaState").textContent = `надсилаю файл камері · ${p}%`; $("otaBar").style.width = p + "%";
+  };
+  x.onloadend = () => {
+    otaUploading = false;
+    if (x.status !== 200) {
+      let m = x.statusText; try { m = JSON.parse(x.responseText).msg || m; } catch (e) {}
+      $("otaState").textContent = "помилка: " + (x.status === 409 ? "оновлення вже триває" : m);
+      $("otaState").style.color = "var(--bad)";
+    }
+  };
+  x.open("POST", "/car/update");
+  x.send(f);
+};
+
+$("light").oninput = e => { userTouch = Date.now(); $("lightVal").textContent = e.target.value; send("L " + e.target.value); };
+$("res").onchange = e => { send("R " + e.target.value); e.target.blur(); };
+$("vflip").onclick = () => send("V");
+$("hmirror").onclick = () => send("H");
+
+// ---------- керування ----------
+// Команди йдуть WebSocket-ом на камеру, а вона передає їх машинці по дроту.
+// Рух і серво повторюються кожні 50 мс, доки їх тримають: машинка сама зупиняється,
+// якщо команди перестали надходити.
+let ws = null;
+const ctl = { joyL: [0, 0], joyR: [0, 0], keys: new Set(), servoBtn: 0, slow: false, horn: 0 };
+const DEADZONE = 0.12;
+const dz = v => Math.abs(v) < DEADZONE ? 0 : v;
+function send(msg) { if (ws && ws.readyState === 1) ws.send(msg); }
+
+function joystick(el, name) {
+  const knob = el.querySelector(".knob");
+  let pid = null;
+  const move = e => {
+    const r = el.getBoundingClientRect(), R = r.width / 2;
+    let dx = (e.clientX - r.left - R) / R, dy = (e.clientY - r.top - R) / R;
+    const m = Math.hypot(dx, dy);
+    if (m > 1) { dx /= m; dy /= m; }
+    const travel = R - knob.offsetWidth / 2;
+    knob.style.transform = `translate(${dx * travel}px, ${dy * travel}px)`;
+    ctl[name] = [dx, dy];
+  };
+  const end = e => {
+    if (e.pointerId !== pid) return;
+    pid = null; el.classList.remove("active");
+    knob.style.transform = ""; ctl[name] = [0, 0];
+  };
+  el.addEventListener("pointerdown", e => {
+    if (pid !== null) return;
+    pid = e.pointerId; el.setPointerCapture(pid); el.classList.add("active"); move(e);
+  });
+  el.addEventListener("pointermove", e => { if (e.pointerId === pid) move(e); });
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+}
+joystick($("joyL"), "joyL");
+joystick($("joyR"), "joyR");
+
+document.querySelectorAll("button[data-cmd]").forEach(b => b.onclick = () => send(b.dataset.cmd));
+document.querySelectorAll("button[data-hold]").forEach(b => {
+  const dir = +b.dataset.hold.split(" ")[1];
+  const stop = () => { if (ctl.servoBtn === dir) ctl.servoBtn = 0; };
+  b.addEventListener("pointerdown", () => ctl.servoBtn = dir);
+  b.addEventListener("pointerup", stop);
+  b.addEventListener("pointerleave", stop);
+  b.addEventListener("pointercancel", stop);
+});
+// Гудок звучить, доки кнопку тримають (сторінка повторює "B" кожні 50 мс)
+document.querySelectorAll("button[data-horn]").forEach(b => {
+  let held = false;
+  const up = () => { if (held) { held = false; ctl.horn = Math.max(0, ctl.horn - 1); } };
+  b.addEventListener("pointerdown", () => { if (!held) { held = true; ctl.horn++; } });
+  b.addEventListener("pointerup", up);
+  b.addEventListener("pointerleave", up);
+  b.addEventListener("pointercancel", up);
+});
+$("slow").onclick = () => { ctl.slow = !ctl.slow; $("slow").classList.toggle("on", ctl.slow); };
+
+const KEYS = ["KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE", "KeyR", "KeyF", "KeyB", "ShiftLeft", "ShiftRight"];
+addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  if (KEYS.includes(e.code)) { ctl.keys.add(e.code); e.preventDefault(); }
+  if (e.code === "KeyH" && !e.repeat) { hudOn = !hudOn; applyHud(); }
+  if (e.code === "KeyL" && !e.repeat) {             // підсвітка: вимк. <-> максимум
+    const v = +$("light").value ? 0 : 255;
+    userTouch = Date.now(); $("light").value = v; $("lightVal").textContent = v; send("L " + v);
+  }
+});
+addEventListener("keyup", e => ctl.keys.delete(e.code));
+const releaseAll = () => { ctl.keys.clear(); ctl.servoBtn = 0; ctl.horn = 0; };
+addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
+
+let wasMoving = false;
+setInterval(() => {
+  const k = ctl.keys, key = c => k.has(c) ? 1 : 0;
+  let y = dz(-ctl.joyL[1]) + key("KeyW") - key("KeyS");
+  // як на геймпаді: лівий стік ↔ (A/D) — розворот, правий ↔ (Q/E) — рух боком
+  let x = dz(ctl.joyR[0]) + key("KeyE") - key("KeyQ");
+  let r = dz(ctl.joyL[0]) + key("KeyD") - key("KeyA");
+  const scale = (ctl.slow || key("ShiftLeft") || key("ShiftRight")) ? 127 : 255;
+  const clamp = v => Math.round(Math.max(-1, Math.min(1, v)) * scale);
+  [y, x, r] = [clamp(y), clamp(x), clamp(r)];
+  const moving = y || x || r;
+  if (moving || wasMoving) send(`D ${y} ${x} ${r}`);
+  wasMoving = moving;
+
+  let servo = ctl.servoBtn || (ctl.joyR[1] < -0.5 ? 1 : ctl.joyR[1] > 0.5 ? -1 : 0) || key("KeyR") - key("KeyF");
+  if (servo) send(`S ${servo}`);
+  if (ctl.horn > 0 || key("KeyB")) send("B");
+}, 50);
+
+// ---------- через посередника: керує одна людина, інші можуть попросити ----------
+let gwLast = null, gwNoteTimer = 0;
+if (window.GW) {
+  $("logout").hidden = false;
+  $("fwCard").hidden = true;                    // прошивка — лише вдома, напряму
+  $("takeBtn").onclick = () => send(gwLast && gwLast.asked ? "!cancel" : "!ask");
+  $("gwAsk").onclick = e => {
+    const b = e.target.closest("button[data-gw]");
+    if (b) send(b.dataset.gw);
+  };
+}
+function renderGw(g) {
+  gwLast = g;
+  const pill = $("gwPill"), others = g.online.filter(n => n !== g.user), take = $("takeBtn");
+  pill.hidden = false;
+  pill.className = "pill " + (g.you ? "ok" : "drv");
+  pill.textContent = g.you ? "ви керуєте" : g.driver ? `керує: ${g.driver}` : "ніхто не керує";
+  pill.title = "на сторінці: " + g.online.join(", ");
+  if (others.length) pill.textContent += ` · ще ${others.length} 👁`;
+  take.hidden = g.you || !g.driver;             // ніхто не керує — керування бере той, хто почав рух
+  take.classList.toggle("wait", g.asked);
+  take.textContent = g.asked ? "⏳ чекаємо відповіді · скасувати" : "🙋 Попросити керування";
+
+  // водію — запити від глядачів; глядачу — коротке повідомлення про відповідь
+  const box = $("gwAsk"), esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  if (g.note) {
+    clearTimeout(gwNoteTimer);
+    box.dataset.note = g.note;
+    delete g.note;                              // показати один раз
+    gwNoteTimer = setTimeout(() => { delete box.dataset.note; renderGw(gwLast); }, 5000);
+  }
+  let html = (g.requests || []).map(r =>
+    `<div>🙋 <b>${esc(r.user)}</b> просить керування
+       <button data-gw="!give ${r.id}">Віддати</button><button class="no" data-gw="!deny ${r.id}">Ні</button></div>`).join("");
+  if (box.dataset.note) html += `<div>${esc(box.dataset.note)}</div>`;
+  box.innerHTML = html;
+  box.hidden = !html;
+}
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  const conn = $("conn");
+  ws.onopen = () => { conn.textContent = "онлайн"; conn.className = "pill ok"; };
+  ws.onmessage = e => {
+    try { const d = JSON.parse(e.data); d.gw ? renderGw(d.gw) : render(d); } catch (err) { console.error(err); }
+  };
+  ws.onclose = () => {
+    conn.textContent = "немає зв'язку"; conn.className = "pill bad";
+    setTimeout(connect, 1500);
+  };
+  ws.onerror = () => ws.close();
+}
+connect();
+videoStart();
+</script>
+</body>
+</html>
