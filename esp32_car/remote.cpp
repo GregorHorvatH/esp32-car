@@ -4,6 +4,7 @@
 #include "telemetry.h"
 #include "music.h"
 #include "gamepad.h"
+#include "safety.h"
 #include <esp_app_desc.h>
 #include <esp_ota_ops.h>
 
@@ -27,6 +28,14 @@ void remoteCommand(const char *cmd) {
     }
     case 'B': musicHorn(); break;                 // гудок — повторювати, доки тримають
     case 'X': musicStop(); break;
+    case 'G': {                                   // "G w 0|1" віртуальна стіна, "G b 0|1" гальмо
+      char what = 0; int on = 0;
+      if (sscanf(cmd + 1, " %c %d", &what, &on) == 2) {
+        if (what == 'w') safetySetWall(on);
+        else if (what == 'b') safetySetBrake(on);
+      }
+      break;
+    }
   }
 }
 
@@ -39,6 +48,14 @@ void remoteFastJson(JsonBuf &j) {
   j.add(",\"music\":{\"track\":%d,\"name\":\"%s\",\"n\":%d,\"horn\":%u}", tr, tr >= 0 ? musicTrackName(tr) : "",
         musicTrackCount(), telemetry.horn);
   j.add(",\"line\":[%u,%u,%u],\"us\":%u", telemetry.line[0], telemetry.line[1], telemetry.line[2], telemetry.usMm);
+  SafetyState s = safetyState();
+  j.add(",\"safe\":{\"wall\":%d,\"brake\":%d,\"on\":%d,\"tape\":%d,\"block\":%d,\"bp\":%u}",
+        s.wall, s.brake, s.onLine, s.tape, s.block, s.brakePct);
+  if (SAFETY_LOG) {
+    static char slog[720];
+    safetyLogJson(slog, sizeof(slog), now);
+    if (slog[0]) j.add(",\"slog\":%s", slog);
+  }
   uint32_t irMs = telemetry.irMs;
   j.add(",\"ir\":{\"key\":%u,\"ago\":%ld}", telemetry.irKey, irMs ? (long)(now - irMs) : -1L);
 #if ENABLE_PS3

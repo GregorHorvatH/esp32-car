@@ -1,6 +1,7 @@
 #include "sensors.h"
 #include "config.h"
 #include "telemetry.h"
+#include "safety.h"
 
 // ---------- Ультразвук: тривалість імпульсу Echo міряємо перериванням, без очікування ----------
 static volatile uint32_t s_echoStart = 0, s_echoUs = 0;
@@ -36,7 +37,9 @@ static void sensorsTask(void *) {
   usTrigger();
   for (;;) {
     vTaskDelayUntil(&last, pdMS_TO_TICKS(SENSOR_PERIOD_MS));
-    for (int i = 0; i < 3; i++) telemetry.line[i] = analogRead(linePins[i]);
+    uint16_t line[3];
+    for (int i = 0; i < 3; i++) telemetry.line[i] = line[i] = analogRead(linePins[i]);
+    safetyLineSample(line);
     if (++n % usEvery == 0) {
       telemetry.usMm = usResultMm();
       telemetry.usMs = millis();

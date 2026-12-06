@@ -38,7 +38,7 @@ const LOG_FILE = path.join(DATA, "access.log");
 
 const SESSION_DAYS = 30;
 const FAIL_LIMIT = 5, FAIL_WINDOW_MS = 15 * 60e3, LOCK_MS = 15 * 60e3;
-const CMD_ALLOWED = new Set("DSCMXBLRVHPQ");          // команди сторінки (див. esp32_camera/web.cpp)
+const CMD_ALLOWED = new Set("DSCMXBGLRVHPQ");          // команди сторінки (див. esp32_camera/web.cpp)
 
 // ======================= журнал =======================
 function log(...a) {

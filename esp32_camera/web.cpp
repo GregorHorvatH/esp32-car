@@ -198,7 +198,7 @@ static esp_err_t captureHandler(httpd_req_t *req) {
 
 static void handleCommand(char *cmd) {
   switch (cmd[0]) {
-    case 'D': case 'S': case 'C': case 'M': case 'X': case 'B':
+    case 'D': case 'S': case 'C': case 'M': case 'X': case 'B': case 'G':
       linkSend(cmd);                       // керування машинкою — по дроту
       break;
     case 'L': lightSet((uint8_t)constrain(atoi(cmd + 1), 0, 255)); break;

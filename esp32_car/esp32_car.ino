@@ -26,6 +26,7 @@
 #include "web.h"
 #include "cam_link.h"
 #include "sensors.h"
+#include "safety.h"
 
 Telemetry telemetry = {{0, 0, 0, 0}, SERVO_CENTER, -1, 0, 0};
 
@@ -100,17 +101,25 @@ void irTask(void *) {
 }
 
 // ---------- Задача: мотори ----------
+// Прокидається щонайменше кожні 10 мс, щоб фільтр безпеки (safety.h) встигав
+// загальмувати навіть тоді, коли нових команд немає.
 void motorTask(void *) {
-  Drive current = DRIVE_STOP;
+  Drive current = DRIVE_STOP, wanted = DRIVE_STOP;
+  TickType_t wantedAt = 0;
+  const TickType_t timeout = pdMS_TO_TICKS(MOVE_TIMEOUT_MS);
   for (;;) {
-    Drive wanted;
-    if (xQueueReceive(driveQueue, &wanted, pdMS_TO_TICKS(MOVE_TIMEOUT_MS)) != pdTRUE) {
+    Drive d;
+    if (xQueueReceive(driveQueue, &d, pdMS_TO_TICKS(10)) == pdTRUE) {
+      wanted = d;
+      wantedAt = xTaskGetTickCount();
+    } else if (xTaskGetTickCount() - wantedAt > timeout) {
       wanted = DRIVE_STOP;                    // тайм-аут: команди припинились
     }
-    if (wanted != current) {                  // надсилаємо тільки при зміні
-      motorsDrive(wanted);
-      current = wanted;
-      for (int i = 0; i < 4; i++) telemetry.motor[i] = wanted.m[i];
+    Drive out = safetyFilter(wanted);
+    if (out != current) {                     // надсилаємо тільки при зміні
+      motorsDrive(out);
+      current = out;
+      for (int i = 0; i < 4; i++) telemetry.motor[i] = out.m[i];
     }
   }
 }

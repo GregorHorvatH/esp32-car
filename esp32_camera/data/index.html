@@ -16,12 +16,15 @@
   .pill { padding: 2px 10px; border-radius: 99px; font-size: 12px; background: var(--line); color: var(--dim); }
   .pill.ok { background: #1d3b2f; color: var(--ok); }
   .pill.bad { background: #3d2020; color: var(--bad); }
+  .pill.warn { background: #3d3220; color: var(--warn); }
   header { flex-wrap: wrap; }
   header .take { padding: 4px 12px; font-size: 13px; }
   .pill.drv { background: #1d2f4f; color: #8db6ff; }
   .lineBars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0 6px; }
   .lineBars > div { display: grid; justify-items: center; gap: 4px; font-size: 12px; color: var(--dim); }
   .lineBars i { display: block; width: 100%; height: 60px; border-radius: 6px; border: 1px solid var(--line); background: #888; }
+  .safeRow { display: flex; justify-content: space-between; align-items: center; gap: 10px; cursor: pointer; }
+  .safeRow input { width: 20px; height: 20px; }
   .lineBars b { color: var(--fg, #e6e8ee); font-variant-numeric: tabular-nums; }
   header .take.wait { background: var(--line); color: var(--dim); }
   .gwAsk { position: absolute; z-index: 5; left: 0; right: 0; margin: 0 auto; width: max-content; top: 10px; display: grid; gap: 6px; max-width: 92%; }
@@ -153,6 +156,7 @@
   .hud .bl { left: 6px; bottom: 6px; transform-origin: bottom left; } .hud .br { right: 6px; bottom: 6px; transform-origin: bottom right; }
   .hud .dim { color: #7fa9bb; font-weight: 500; }
   .hud .okc { color: #3cf09a; } .hud .badc { color: #ff6b6b; } .hud .warnc { color: #ffc14d; }
+  .hud .warn.upd { color: #ffc14d; border-color: #ffc14d88; background: #2a200acc; }
   .hud .warn { position: absolute; left: 50%; top: 14%; translate: -50% 0; transform-origin: top center; white-space: nowrap; color: #ff6b6b; border: 1px solid #ff6b6b88; background: #2a0a0acc;
                padding: 4px 12px; border-radius: 6px; font-size: 13px; animation: blink 1s steps(2) infinite; }
   @keyframes blink { 50% { opacity: .35; } }
@@ -323,6 +327,11 @@
       <div><i></i><span>L</span><b>—</b></div><div><i></i><span>M</span><b>—</b></div><div><i></i><span>R</span><b>—</b></div>
     </div>
     <div class="muted" style="font-size:12px">датчик лінії: сирі значення 0…4095</div>
+    <div id="safeBox" hidden>
+      <label class="row safeRow"><span>🧱 Віртуальна стіна <small class="muted">стрічка на підлозі</small></span><input type="checkbox" id="safeWall"></label>
+      <label class="row safeRow"><span>🛑 Гальмо перед перешкодою</span><input type="checkbox" id="safeBrake"></label>
+      <div class="muted" style="font-size:12px" id="safeInfo"></div>
+    </div>
   </section>
 
   <section class="card carOnly" id="ps3Card" hidden>
@@ -507,10 +516,24 @@ function renderCar(f) {
   if (f.line) {
     $("usDist").textContent = f.us ? (f.us / 10).toFixed(0) + " см" : "немає відлуння";
     document.querySelectorAll("#lineBars > div").forEach((d, i) => {
-      const v = f.line[i], g = Math.round(v / 4095 * 255);
+      const v = f.line[i], g = lineGray(v);
       d.querySelector("i").style.background = `rgb(${g},${g},${g})`;
+      d.querySelector("i").style.outline = !f.safe || !(f.safe.on >> i & 1) ? "" : f.safe.tape ? "3px solid var(--bad)" : "3px solid var(--warn)";
       d.querySelector("b").textContent = v;
     });
+  }
+  const sf = f.safe;
+  $("safeBox").hidden = !sf;
+  if (sf) {
+    // не перебиваємо галочку, поки команда ще йде до машинки
+    if (Date.now() - safeClickAt > 1500) { $("safeWall").checked = !!sf.wall; $("safeBrake").checked = !!sf.brake; }
+    const parts = [];
+    const ch = ["L", "M", "R"].filter((_, i) => sf.on >> i & 1).join(" ");
+    if (sf.tape) parts.push("стрічка під " + ch);
+    else if (sf.on) parts.push("темне під " + ch + " (шов?)");
+    if (sf.block) parts.push({1: "стіна: сам від'їжджає назад", "-1": "стіна: сам від'їжджає вперед", 2: "стіна: сам повертає назад"}[sf.block]);
+    if (sf.bp) parts.push(sf.bp >= 100 ? "гальмо: вперед не можна" : `гальмо: −${sf.bp}% швидкості`);
+    $("safeInfo").textContent = parts.join(" · ") || "нічого не заважає";
   }
   const a = (180 - f.servo) * Math.PI / 180;
   $("needle").setAttribute("x2", 100 + 70 * Math.cos(a));
@@ -530,15 +553,30 @@ function renderCar(f) {
   $("irAgo").textContent = f.ir.ago < 0 ? "—" : f.ir.ago < 1000 ? "щойно" : Math.round(f.ir.ago / 1000) + " с тому";
 }
 
+let safeClickAt = 0;  // коли клацнули перемикач безпеки
 let userTouch = 0;   // поки користувач крутить повзунок — не перезаписувати його значення
+// Машинка оновлює ПЗ (або перезапускається одразу після нього) — це не «немає зв'язку»
+// Сире значення датчика лінії -> відтінок сірого: більше = темніше (чорна стрічка ~4095, підлога ~3000)
+function lineGray(v) { return Math.round(Math.max(0, Math.min(1, (4095 - v) / 2095)) * 255); }
+let otaDoneAt = 0, otaPrevSt = "";
+function carUpdating(d) {
+  const o = d.carota;
+  if (!o) return null;
+  if (o.st === "done" && otaPrevSt && otaPrevSt !== "done") otaDoneAt = Date.now();
+  otaPrevSt = o.st;
+  if (!["idle", "done", "error"].includes(o.st)) return { text: `йде оновлення ПЗ… ${o.pct}%`, pct: o.pct };
+  if (o.st === "done" && !d.link.ok && Date.now() - otaDoneAt < 20000) return { text: "машинка перезапускається…" };
+  return null;
+}
 function render(d) {
   last = d;
   const cam = d.cam, v = cam.video;
   $("up").textContent = "камера працює " + fmtUptime(cam.up);
 
   const lk = $("link");
-  lk.textContent = d.link.ok ? "машинка на зв'язку" : "машинка не відповідає";
-  lk.className = "pill " + (d.link.ok ? "ok" : "bad");
+  const upd = carUpdating(d);
+  lk.textContent = upd ? upd.text : d.link.ok ? "машинка на зв'язку" : "машинка не відповідає";
+  lk.className = "pill " + (upd ? "warn" : d.link.ok ? "ok" : "bad");
   $("linkBad").textContent = d.link.bad ?? "—";
   $("linkAge").textContent = d.link.age < 0 ? "ще не було" : d.link.age < 1000 ? "щойно" : Math.round(d.link.age / 1000) + " с тому";
 
@@ -752,7 +790,10 @@ function renderHud(d) {
   $("hudCam").innerHTML = `● ${v.res} · ${v.fps.toFixed(0)} FPS`;
   $("hudNet").innerHTML = (rssi === null ? "AP" : `WIFI <span class="${rc}">${rssi} dBm</span>`) +
     ` · LINK <span class="${d.link.ok ? "okc" : "badc"}">${d.link.ok ? "OK" : "—"}</span>`;
-  $("hudWarn").hidden = !!d.link.ok;
+  const upd = carUpdating(d);
+  $("hudWarn").hidden = !!d.link.ok && !upd;
+  $("hudWarn").textContent = upd ? upd.text.toUpperCase() : "НЕМАЄ ЗВ'ЯЗКУ З МАШИНКОЮ";
+  $("hudWarn").classList.toggle("upd", !!upd);
   if (!f) return;
 
   const p = f.ps3;
@@ -761,8 +802,11 @@ function renderHud(d) {
   if (f.line) {
     const us = f.us ? `${(f.us / 10).toFixed(0)} см` : "—";
     const uc = !f.us ? "dim" : f.us < 200 ? "badc" : f.us < 500 ? "warnc" : "okc";
-    const sq = f.line.map(v => { const g = Math.round(v / 4095 * 255); return `<i class="ln" style="background:rgb(${g},${g},${g})"></i>`; }).join("");
-    $("hudSens").innerHTML = `📏 <span class="${uc}">${us}</span> ${sq}`;
+    const sq = f.line.map(v => { const g = lineGray(v); return `<i class="ln" style="background:rgb(${g},${g},${g})"></i>`; }).join("");
+    const sf = f.safe || {};
+    const sb = (sf.block ? ` <span class="warnc">🧱 від'їзд ${{1: "▼", "-1": "▲", 2: "↺"}[sf.block]}</span>` : "") +
+               (sf.bp >= 100 ? ` <span class="badc">🛑</span>` : sf.bp ? ` <span class="warnc">🛑</span>` : "");
+    $("hudSens").innerHTML = `📏 <span class="${uc}">${us}</span> ${sq}${sb}`;
   }
 
   $("hudPitch").style.top = (100 - f.servo / 180 * 100) + "%";
@@ -874,6 +918,8 @@ joystick($("joyL"), "joyL");
 joystick($("joyR"), "joyR");
 
 document.querySelectorAll("button[data-cmd]").forEach(b => b.onclick = () => send(b.dataset.cmd));
+$("safeWall").onchange = e => { safeClickAt = Date.now(); send("G w " + (e.target.checked ? 1 : 0)); };
+$("safeBrake").onchange = e => { safeClickAt = Date.now(); send("G b " + (e.target.checked ? 1 : 0)); };
 document.querySelectorAll("button[data-hold]").forEach(b => {
   const dir = +b.dataset.hold.split(" ")[1];
   const stop = () => { if (ctl.servoBtn === dir) ctl.servoBtn = 0; };
