@@ -274,6 +274,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, "text/html; charset=utf-8", gz ? zlib.gzipSync(html) : html, gz ? { "Content-Encoding": "gzip" } : {});
     }
     if (p === "/stream") return video.add(req, res, user);
+    if (p === "/melodies.json") {               // ноти мелодій машинки — для звуку в браузері
+      const r = await cameraGet(p);
+      const extra = r.headers["content-encoding"] ? { "Content-Encoding": r.headers["content-encoding"] } : {};
+      return send(res, r.status, "application/json", r.body, { ...extra, "Cache-Control": "max-age=3600" });
+    }
     if (p === "/capture" || p === "/car/tracks" || p === "/car/status") {
       const r = await cameraGet(p, p === "/capture" ? 81 : 80);
       return send(res, r.status, r.headers["content-type"] || "application/octet-stream", r.body);
@@ -383,7 +388,7 @@ function gwState() {
   const reqs = asks().map(p => ({ id: p.id, user: p.user }));
   for (const p of peers) {
     const g = { user: p.user, driver: driver ? driver.user : null, you: driver === p, online: names,
-                asked: !!p.askAt, requests: driver === p ? reqs : [] };
+                asked: !!p.askAt, requests: driver === p ? reqs : [], streams: video.count() };
     if (p.note) { g.note = p.note; p.note = null; }
     if (p.ws.readyState === 1) p.ws.send(JSON.stringify({ gw: g }));
   }
@@ -446,6 +451,7 @@ server.on("upgrade", (req, socket, head) => {
       if (cmd.startsWith("!give ")) return answer(peer, +cmd.slice(6), true);
       if (cmd.startsWith("!deny ")) return answer(peer, +cmd.slice(6), false);
       if (cmd === "!release") { if (driver === peer) setDriver(null); return; }
+      if (cmd === "Y") return camSend("Y");      // «покажіть таблиці задач» — від будь-якого глядача, не керування
       if (!CMD_ALLOWED.has(cmd[0])) return;
       if (!driver) setDriver(peer);             // ніхто не керує — керує той, хто почав
       if (driver !== peer) return;              // глядач — команди ігноруються

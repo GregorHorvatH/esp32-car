@@ -47,8 +47,10 @@ void remoteFastJson(JsonBuf &j) {
   int tr = telemetry.musicTrack;
   j.add(",\"music\":{\"track\":%d,\"name\":\"%s\",\"n\":%d,\"horn\":%u}", tr, tr >= 0 ? musicTrackName(tr) : "",
         musicTrackCount(), telemetry.horn);
-  j.add(",\"line\":[%u,%u,%u],\"us\":%u", telemetry.line[0], telemetry.line[1], telemetry.line[2], telemetry.usMm);
   SafetyState s = safetyState();
+  // датчики — лише ввімкнені (лінія — для віртуальної стіни, ультразвук — для гальма)
+  if (s.wall) j.add(",\"line\":[%u,%u,%u]", telemetry.line[0], telemetry.line[1], telemetry.line[2]);
+  if (s.brake) j.add(",\"us\":%u", telemetry.usMm);
   j.add(",\"safe\":{\"wall\":%d,\"brake\":%d,\"on\":%d,\"tape\":%d,\"block\":%d,\"bp\":%u}",
         s.wall, s.brake, s.onLine, s.tape, s.block, s.brakePct);
   if (SAFETY_LOG) {

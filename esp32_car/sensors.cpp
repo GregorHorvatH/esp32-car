@@ -29,21 +29,31 @@ static uint16_t usResultMm() {
 }
 
 // ---------- Задача: лінія — кожні SENSOR_PERIOD_MS, ультразвук — кожні US_PERIOD_MS ----------
+// Датчики працюють лише для своєї функції безпеки: лінія — для віртуальної стіни, ультразвук — для
+// гальма. Вимкнена функція — датчик не читаємо і на сторінку не шлемо (remote.cpp).
 static void sensorsTask(void *) {
   const uint8_t linePins[3] = {PIN_LINE_L, PIN_LINE_M, PIN_LINE_R};
   const uint32_t usEvery = US_PERIOD_MS / SENSOR_PERIOD_MS;
   uint32_t n = 0;
+  bool usOn = false;
   TickType_t last = xTaskGetTickCount();
-  usTrigger();
   for (;;) {
     vTaskDelayUntil(&last, pdMS_TO_TICKS(SENSOR_PERIOD_MS));
-    uint16_t line[3];
-    for (int i = 0; i < 3; i++) telemetry.line[i] = line[i] = analogRead(linePins[i]);
+    SafetyState st = safetyState();
+    uint16_t line[3] = {0, 0, 0};                     // 0 — світло: стан «на стрічці» сам скидається
+    if (st.wall) for (int i = 0; i < 3; i++) line[i] = analogRead(linePins[i]);
+    for (int i = 0; i < 3; i++) telemetry.line[i] = line[i];
     safetyLineSample(line);
     if (++n % usEvery == 0) {
-      telemetry.usMm = usResultMm();
-      telemetry.usMs = millis();
-      usTrigger();
+      if (st.brake) {
+        telemetry.usMm = usOn ? usResultMm() : 0;     // щойно ввімкнули — заміру ще немає
+        telemetry.usMs = millis();
+        usTrigger();
+        usOn = true;
+      } else if (usOn) {
+        usOn = false;
+        telemetry.usMm = 0;
+      }
     }
   }
 }

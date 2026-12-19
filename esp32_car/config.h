@@ -48,8 +48,8 @@ constexpr uint16_t BRAKE_SLOW_MM   = 400;
 constexpr uint16_t BRAKE_STOP_MM   = 150;
 constexpr uint32_t US_STALE_MS     = 200;    // старіший замір не враховуємо
 // Стан після ввімкнення (на сторінці можна перемкнути)
-constexpr bool SAFETY_WALL_DEFAULT  = true;
-constexpr bool SAFETY_BRAKE_DEFAULT = true;
+constexpr bool SAFETY_WALL_DEFAULT  = false;
+constexpr bool SAFETY_BRAKE_DEFAULT = false;
 // Журнал подій безпеки в швидких метриках ("slog": хто, коли, які покази). Для налагодження:
 // займає ~третину каналу машинка -> камера, тому зазвичай вимкнено.
 constexpr bool SAFETY_LOG = false;

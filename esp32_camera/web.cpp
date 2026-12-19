@@ -22,6 +22,8 @@ static httpd_handle_t s_server = nullptr;
 static httpd_handle_t s_stream = nullptr;
 static bool s_fsOk = false;
 static bool s_staMode = false;
+static volatile uint32_t s_sysWantAt = 0;      // коли сторінка востаннє просила таблицю задач ("Y")
+static constexpr uint32_t SYS_WANT_MS = 2500;
 
 // ======================= Wi-Fi =======================
 
@@ -133,25 +135,74 @@ static const char STREAM_SEP[]  = "\r\n--" PART_BOUNDARY "\r\n";
 
 static volatile int s_streamClients = 0;
 static volatile bool s_streamPaused = false;     // під час прошивки по Wi-Fi відео вимкнене
-static volatile uint32_t s_frameCount = 0;      // усього надісланих кадрів (для fps)
+static volatile uint32_t s_frameCount = 0;      // усього знятих кадрів (для fps)
 static portMUX_TYPE s_streamMux = portMUX_INITIALIZER_UNLOCKED;
+
+// Один знімач на всіх: задача capture бере кадр із сенсора й віддає той самий буфер усім глядачам
+// одночасно; буфер повертається драйверу, коли кадр відправили всі (refs = 0). Раніше кожен глядач
+// сам брав кадр з єдиного буфера сенсора — глядачі стояли в черзі один за одним і відео смикалось або
+// ставало на секунди. Копій кадрів не робимо: без PSRAM пам'яті на них бракує, коли Wi-Fi завантажений.
+static camera_fb_t *s_fb = nullptr;             // поточний кадр (під s_streamMux)
+static int s_refs = 0, s_taken = 0;             // скільки його зараз надсилають; скільки глядачів узяли
+static uint32_t s_seq = 0;                      // номер поточного кадру
+static bool s_capRunning = false;
+static volatile uint32_t s_capNull = 0, s_capWait = 0, s_capLen = 0;   // діагностика знімача
+
+static void frameRelease() {
+  camera_fb_t *done = nullptr;
+  portENTER_CRITICAL(&s_streamMux);
+  if (--s_refs == 0) { done = s_fb; s_fb = nullptr; }
+  portEXIT_CRITICAL(&s_streamMux);
+  if (done) esp_camera_fb_return(done);
+}
+
+// Поточний кадр, якщо він новіший за seq (тоді seq оновлюється), інакше nullptr
+static camera_fb_t *frameTake(uint32_t &seq) {
+  camera_fb_t *f = nullptr;
+  portENTER_CRITICAL(&s_streamMux);
+  if (s_fb && s_seq != seq) { f = s_fb; s_refs++; s_taken++; seq = s_seq; }
+  portEXIT_CRITICAL(&s_streamMux);
+  return f;
+}
+
+static void captureTask(void *) {
+  for (;;) {
+    portENTER_CRITICAL(&s_streamMux);
+    bool stop = s_streamClients <= 0 || s_streamPaused, busy = s_fb != nullptr;
+    if (stop && !busy) s_capRunning = false;     // рішення й прапорець — разом, щоб новий глядач не загубився
+    portEXIT_CRITICAL(&s_streamMux);
+    if (stop && !busy) break;
+    if (busy) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }   // попередній кадр ще надсилають
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) { s_capNull++; vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+    s_capLen = fb->len;
+    portENTER_CRITICAL(&s_streamMux);
+    s_fb = fb; s_refs = 1; s_taken = 0; s_seq++;
+    portEXIT_CRITICAL(&s_streamMux);
+    s_frameCount++;
+    // чекаємо, поки кадр розберуть усі глядачі (не довше 300 мс), і відпускаємо свою частку
+    for (int t = 0; t < 150 && s_taken < s_streamClients && !s_streamPaused; t++) vTaskDelay(pdMS_TO_TICKS(2));
+    if (s_taken < s_streamClients) s_capWait++;
+    frameRelease();
+  }
+  vTaskDelete(nullptr);
+}
 
 // Кожен глядач — окрема задача: сервер не блокується, кілька вкладок дивляться одночасно
 static void streamTask(void *arg) {
   httpd_req_t *req = (httpd_req_t *)arg;
   char hdr[96];
+  uint32_t seq = 0;
   esp_err_t r = ESP_OK;
   while (r == ESP_OK && !s_streamPaused) {
-    camera_fb_t *fb = esp_camera_fb_get();
-    if (!fb) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
-    int hl = snprintf(hdr, sizeof(hdr), "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-                      (unsigned)fb->len);
+    camera_fb_t *f = frameTake(seq);
+    if (!f) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    int hl = snprintf(hdr, sizeof(hdr), "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)f->len);
     r = httpd_resp_send_chunk(req, STREAM_SEP, sizeof(STREAM_SEP) - 1);
     if (r == ESP_OK) r = httpd_resp_send_chunk(req, hdr, hl);
-    for (size_t off = 0; r == ESP_OK && off < fb->len; off += 2048)   // шматками: менше пікове навантаження на пам'ять мережі
-      r = httpd_resp_send_chunk(req, (const char *)fb->buf + off, min((size_t)2048, fb->len - off));
-    esp_camera_fb_return(fb);
-    if (r == ESP_OK) s_frameCount++;
+    for (size_t off = 0; r == ESP_OK && off < f->len; off += 2048)   // шматками: менше пікове навантаження на пам'ять мережі
+      r = httpd_resp_send_chunk(req, (const char *)f->buf + off, min((size_t)2048, f->len - off));
+    frameRelease();
   }
   httpd_req_async_handler_complete(req);
   portENTER_CRITICAL(&s_streamMux);
@@ -163,9 +214,15 @@ static void streamTask(void *arg) {
 static esp_err_t streamHandler(httpd_req_t *req) {
   portENTER_CRITICAL(&s_streamMux);
   bool full = s_streamPaused || s_streamClients >= STREAM_MAX_CLIENTS;
-  if (!full) s_streamClients++;
+  bool startCap = false;
+  if (!full) { s_streamClients++; if (!s_capRunning) { s_capRunning = true; startCap = true; } }
   portEXIT_CRITICAL(&s_streamMux);
   if (full) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "too many viewers");
+  if (startCap && xTaskCreatePinnedToCore(captureTask, "capture", 3072, nullptr, 2, nullptr, 1) != pdPASS) {
+    portENTER_CRITICAL(&s_streamMux);
+    s_capRunning = false;
+    portEXIT_CRITICAL(&s_streamMux);
+  }
 
   httpd_resp_set_type(req, STREAM_TYPE);
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
@@ -183,12 +240,25 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   return ESP_FAIL;
 }
 
-// Один кадр JPEG: http://<адреса>:81/capture
+// Один кадр JPEG: http://<адреса>:81/capture. Поки йде відео — кадр знімача
+// (сенсор у цей час зайнятий ним), інакше — новий знімок
 static esp_err_t captureHandler(httpd_req_t *req) {
-  camera_fb_t *fb = esp_camera_fb_get();
-  if (!fb) return httpd_resp_send_500(req);
   httpd_resp_set_type(req, "image/jpeg");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  if (s_capRunning) {                          // йде відео: беремо кадр знімача (до 1 с)
+    uint32_t seq = 0;
+    for (int t = 0; t < 500; t++) {
+      if (camera_fb_t *f = frameTake(seq)) {
+        esp_err_t r = httpd_resp_send(req, (const char *)f->buf, f->len);
+        frameRelease();
+        return r;
+      }
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    return httpd_resp_send_500(req);
+  }
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) return httpd_resp_send_500(req);
   esp_err_t r = httpd_resp_send(req, (const char *)fb->buf, fb->len);
   esp_camera_fb_return(fb);
   return r;
@@ -201,6 +271,7 @@ static void handleCommand(char *cmd) {
     case 'D': case 'S': case 'C': case 'M': case 'X': case 'B': case 'G':
       linkSend(cmd);                       // керування машинкою — по дроту
       break;
+    case 'Y': s_sysWantAt = millis(); break;   // сторінка показує картку «Система»
     case 'L': lightSet((uint8_t)constrain(atoi(cmd + 1), 0, 255)); break;
     case 'R': cameraSetFrameSize((framesize_t)atoi(cmd + 1)); break;
     case 'V': cameraToggleVFlip(); break;
@@ -322,7 +393,7 @@ static struct { TaskHandle_t h; configRUN_TIME_COUNTER_TYPE rt; } s_prev[MAX_TAS
 static int s_prevN = 0;
 static configRUN_TIME_COUNTER_TYPE s_prevTotal = 0;
 
-static void addTasks(JsonBuf &j) {
+static void addTasks(JsonBuf &j, bool list) {
   configRUN_TIME_COUNTER_TYPE total = 0;
   UBaseType_t n = uxTaskGetSystemState(s_tasks, MAX_TASKS, &total);
   configRUN_TIME_COUNTER_TYPE dTotal = total - s_prevTotal;
@@ -337,7 +408,7 @@ static void addTasks(JsonBuf &j) {
   TaskHandle_t idle0 = xTaskGetIdleTaskHandleForCore(0);
   TaskHandle_t idle1 = xTaskGetIdleTaskHandleForCore(1);
   int cpu[2] = {0, 0};
-  j.add(",\"tasks\":[");
+  if (list) j.add(",\"tasks\":[");
   for (UBaseType_t i = 0; i < n; i++) {
     const TaskStatus_t &t = s_tasks[i];
     int p = pct(t);
@@ -348,10 +419,11 @@ static void addTasks(JsonBuf &j) {
 #else
     int core = -1;
 #endif
-    j.add("%s[\"%s\",%d,%u,%u,%d]", i ? "," : "", t.pcTaskName, core,
-          (unsigned)t.uxCurrentPriority, (unsigned)t.usStackHighWaterMark, p);
+    if (list) j.add("%s[\"%s\",%d,%u,%u,%d]", i ? "," : "", t.pcTaskName, core,
+                    (unsigned)t.uxCurrentPriority, (unsigned)t.usStackHighWaterMark, p);
   }
-  j.add("],\"cpu\":[%d,%d]", max(cpu[0], 0), max(cpu[1], 0));
+  if (list) j.add("]");
+  j.add(",\"cpu\":[%d,%d]", max(cpu[0], 0), max(cpu[1], 0));
 
   s_prevN = min((int)n, MAX_TASKS);
   for (int i = 0; i < s_prevN; i++) { s_prev[i].h = s_tasks[i].xHandle; s_prev[i].rt = s_tasks[i].ulRunTimeCounter; }
@@ -371,10 +443,17 @@ static void updateFps(uint32_t now) {
 
 static char s_carBuf[CAR_JSON];
 
+// Таблиці задач — найбільша частина метрик, а дивляться їх рідко. Тож: системне машинки ("car.s") —
+// раз на секунду, таблиця задач камери — раз на секунду і лише поки сторінка просить ("Y" кожну
+// секунду, коли картка «Система» на екрані). Менше трафіку Wi-Fi — більше лишається відео.
+
 static void buildMetrics(int viewers) {
   JsonBuf j{s_json, sizeof(s_json)};
   uint32_t now = millis();
   updateFps(now);
+  static uint8_t tick = 0;
+  bool sysTick = ++tick % (1000 / METRICS_PERIOD_MS) == 0;
+  bool camTasks = sysTick && s_sysWantAt && now - s_sysWantAt < SYS_WANT_MS;
 
   // --- камера ---
   j.add("{\"cam\":{\"up\":%lu", (unsigned long)now);
@@ -386,13 +465,14 @@ static void buildMetrics(int viewers) {
   j.add(",\"ws\":%d,\"wsSkip\":%lu,\"wsDrop\":%lu", viewers, (unsigned long)s_wsSkipped, (unsigned long)s_wsDropped);
   framesize_t fs = cameraFrameSize();
   j.add(",\"video\":{\"clients\":%d,\"fps\":%lu.%lu,\"fs\":%d,\"res\":\"%s\",\"max\":%d,"
-        "\"light\":%u,\"vflip\":%d,\"hmirror\":%d}",
+        "\"light\":%u,\"vflip\":%d,\"hmirror\":%d,\"cap\":[%lu,%lu,%lu,%lu]}",
         s_streamClients, (unsigned long)(s_fpsX10 / 10), (unsigned long)(s_fpsX10 % 10), (int)fs,
-        cameraFrameSizeName(fs), (int)CAMERA_MAX_FRAMESIZE, lightLevel(), cameraVFlip(), cameraHMirror());
+        cameraFrameSizeName(fs), (int)CAMERA_MAX_FRAMESIZE, lightLevel(), cameraVFlip(), cameraHMirror(),
+        (unsigned long)s_frameCount, (unsigned long)s_capNull, (unsigned long)s_capWait, (unsigned long)s_capLen);
   static char img[200];
   if (cameraParamsJson(img, sizeof(img))) j.add(",\"img\":%s", img);
   j.add(",\"preset\":%d", cameraPreset());
-  addTasks(j);
+  addTasks(j, camTasks);
   j.add("}");
 
   static char ota[200];
@@ -405,8 +485,10 @@ static void buildMetrics(int viewers) {
   if (linkOnline()) {
     j.add(",\"car\":{\"f\":");
     j.add("%s", linkCopyFast(s_carBuf, sizeof(s_carBuf)) ? s_carBuf : "null");
-    j.add(",\"s\":");
-    j.add("%s", linkCopySlow(s_carBuf, sizeof(s_carBuf)) ? s_carBuf : "null");
+    if (sysTick) {
+      j.add(",\"s\":");
+      j.add("%s", linkCopySlow(s_carBuf, sizeof(s_carBuf)) ? s_carBuf : "null");
+    }
     j.add("}");
   } else {
     j.add(",\"car\":null");

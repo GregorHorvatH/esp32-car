@@ -40,6 +40,8 @@ fi
 
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
+# мелодії для звуку на сторінці — завжди свіжі з прошивки машинки
+if [ "$TARGET" = camera ]; then python3 "$HERE/gen_melodies.py"; fi
 mkdir "$BUILD/fs"
 cp -R "$DATA"/. "$BUILD/fs/"
 find "$BUILD/fs" -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.json' -o -name '*.svg' \) \
