@@ -4,7 +4,15 @@
   "private": true,
   "description": "Вхід за паролем і доступ до машинки ESP32 через інтернет (Tailscale Funnel)",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=18" },
-  "dependencies": { "ws": "^8.18.0" }
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "js-aruco2": "^2.0.0",
+    "ws": "^8.18.0"
+  }
 }

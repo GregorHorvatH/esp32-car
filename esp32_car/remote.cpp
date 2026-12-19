@@ -5,6 +5,7 @@
 #include "music.h"
 #include "gamepad.h"
 #include "safety.h"
+#include "odometry.h"
 #include <esp_app_desc.h>
 #include <esp_ota_ops.h>
 
@@ -51,6 +52,7 @@ void remoteFastJson(JsonBuf &j) {
   SafetyState s = safetyState();
   j.add(",\"safe\":{\"wall\":%d,\"brake\":%d,\"on\":%d,\"tape\":%d,\"block\":%d,\"bp\":%u}",
         s.wall, s.brake, s.onLine, s.tape, s.block, s.brakePct);
+  odoJson(j);
   if (SAFETY_LOG) {
     static char slog[720];
     safetyLogJson(slog, sizeof(slog), now);

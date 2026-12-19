@@ -10,6 +10,11 @@
 //   * одне з'єднання WebSocket з камерою: метрики — всім, команди — лише від того, хто керує
 //   * керує одна людина; інший глядач може попросити керування, водій віддає або відмовляє
 //   * прошивка машинки й інші службові адреси звідси недоступні (лише вдома, напряму)
+//   * карта кімнати (mapper.js): з'єднання з камерою тримається завжди, тож карта будується,
+//     навіть коли керують зі сторінки камери напряму; дивитись карту — на сторінці через цей сервер
+//   * мітки ArUco (aruco.js): відео з камери теж береться завжди (камера дає 2 потоки — другий
+//     лишається для сторінки камери), у кадрах шукаються мітки й виправляють положення на карті;
+//     /markers — сторінка з мітками для друку
 //
 // Користувачі:
 //   node server.js adduser <ім'я>   — створити й показати згенерований пароль
@@ -26,6 +31,8 @@ const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 const { WebSocketServer, WebSocket } = require("ws");
+const { createMapper } = require("./mapper");
+const { createAruco, markersPage } = require("./aruco");
 
 const CAMERA = process.env.CAMERA || "192.168.0.230";
 const PORT = +(process.env.PORT || 8080);
@@ -274,6 +281,10 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, "text/html; charset=utf-8", gz ? zlib.gzipSync(html) : html, gz ? { "Content-Encoding": "gzip" } : {});
     }
     if (p === "/stream") return video.add(req, res, user);
+    if (p === "/markers") {                     // /markers?fix=1.046 — поправка на принтер (потрібне / виміряне)
+      const fix = Math.min(1.3, Math.max(0.7, +url.searchParams.get("fix") || 1));
+      return send(res, 200, "text/html; charset=utf-8", markersPage({ fix }));
+    }
     if (p === "/capture" || p === "/car/tracks" || p === "/car/status") {
       const r = await cameraGet(p, p === "/capture" ? 81 : 80);
       return send(res, r.status, r.headers["content-type"] || "application/octet-stream", r.body);
@@ -292,8 +303,9 @@ const video = (() => {
   const clients = new Set();
   let upstream = null, idleTimer = null, retryTimer = null, buf = Buffer.alloc(0);
 
+  let onFrame = null;                         // мітки ArUco: потік тримаємо й без глядачів
   function connect() {
-    if (upstream || !clients.size) return;
+    if (upstream || (!clients.size && !onFrame)) return;
     buf = Buffer.alloc(0);
     const req = http.get({ host: CAMERA, port: 81, path: "/stream", timeout: 8000 }, res => {
       if (res.statusCode !== 200) { res.resume(); return retry(); }
@@ -308,7 +320,7 @@ const video = (() => {
   function retry() {
     if (upstream) { upstream.destroy(); upstream = null; }
     clearTimeout(retryTimer);
-    if (clients.size) retryTimer = setTimeout(connect, 1500);
+    if (clients.size || onFrame) retryTimer = setTimeout(connect, 1500);
   }
   // Розбір: "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: N\r\n\r\n<N байтів JPEG>"
   function onData(chunk) {
@@ -322,7 +334,9 @@ const video = (() => {
       if (!m) { buf = buf.subarray(hdrEnd + 4); continue; }
       const len = +m[1], start = hdrEnd + 4;
       if (buf.length < start + len) return;
-      broadcast(buf.subarray(start, start + len));
+      const jpeg = buf.subarray(start, start + len);
+      if (onFrame) { try { onFrame(jpeg); } catch (e) { log("aruco:", e.message); } }
+      broadcast(jpeg);
       buf = buf.subarray(start + len);
     }
   }
@@ -340,10 +354,11 @@ const video = (() => {
     connect();
     req.on("close", () => {
       clients.delete(res);
-      if (!clients.size) idleTimer = setTimeout(() => { if (!clients.size) retry(); }, 5000);
+      if (!clients.size && !onFrame) idleTimer = setTimeout(() => { if (!clients.size && !onFrame) retry(); }, 5000);
     });
   }
-  return { add, count: () => clients.size };
+  function frames(fn) { onFrame = fn; connect(); }
+  return { add, frames, count: () => clients.size };
 })();
 
 // ======================= WebSocket: метрики всім, команди — від того, хто керує =======================
@@ -352,20 +367,66 @@ const peers = new Set();          // { ws, user, id }
 let driver = null;                // peer, який зараз керує
 let camWs = null, camRetry = null;
 
+const mapper = createMapper({ dir: DATA, log });
+const aruco = createAruco({ dir: DATA, log, usNow: mapper.usNow,
+  onMarkers: found => mapper.markersSeen(found.map(aruco.geometry)) });
+video.frames(aruco.onFrame);
+// Режим огляду: машинка сама повільно розвертається на місці на ~1,1 оберту, ультразвук малює
+// кімнату навколо. Команди йдуть так само, як від сторінки (D y x r, кожні 50 мс, бо машинка
+// без команд за 150 мс зупиняється). Зупиняється сама, від будь-якої команди руху водія,
+// кнопкою на сторінці або за SCAN_MAX_MS. Безпека машинки (стрічка, гальмо) діє як завжди.
+const SCAN_R = 50;                        // повільно: ~10 с на оберт, кадри не розмиті
+const SCAN_TURN = 2 * Math.PI * 1.1, SCAN_MAX_MS = 30e3;
+let scan = null;                          // { start, t0, by }
+function scanStart(user) {
+  if (scan) return;
+  scan = { start: mapper.turned(), t0: Date.now(), by: user };
+  log("scan-start", user);
+  scan.timer = setInterval(() => {
+    const done = mapper.turned() - scan.start >= SCAN_TURN, late = Date.now() - scan.t0 > SCAN_MAX_MS;
+    if (done || late || !camWs) return scanStop(done ? "done" : "timeout");
+    camSend(`D 0 0 ${SCAN_R}`);
+  }, 50);
+}
+function scanStop(why) {
+  if (!scan) return;
+  clearInterval(scan.timer);
+  camSend("D 0 0 0");
+  log("scan-stop", why, Math.round((mapper.turned() - scan.start) * 180 / Math.PI) + "°");
+  scan = null;
+}
+const mapDelta = () => {
+  const d = mapper.delta();
+  d.map.cam = aruco.status();
+  d.map.scan = scan ? Math.min(100, Math.round((mapper.turned() - scan.start) / SCAN_TURN * 100)) : -1;
+  return d;
+};
+
+function toPeers(text) {
+  for (const p of peers) if (p.ws.readyState === 1 && p.ws.bufferedAmount < 128 * 1024) p.ws.send(text);
+}
+
 function camConnect() {
   if (camWs) return;
   const ws = new WebSocket(`ws://${CAMERA}/ws`);
   camWs = ws;
   ws.on("message", (data, isBinary) => {
     if (isBinary) return;
-    const text = data.toString();
-    for (const p of peers) if (p.ws.readyState === 1 && p.ws.bufferedAmount < 128 * 1024) p.ws.send(text);
+    let text = data.toString();
+    // заміри для карти — лише сюди; сторінкам вони не потрібні (менше трафіку через інтернет)
+    if (text.includes('"od"')) {
+      try {
+        const j = JSON.parse(text);
+        if (j.car && j.car.f) { mapper.onCarFast(j.car.f); delete j.car.f.od; text = JSON.stringify(j); }
+      } catch (e) { log("map: bad packet", e.message); }
+    }
+    toPeers(text);
   });
   const gone = () => {
     if (camWs !== ws) return;
     camWs = null;
     clearTimeout(camRetry);
-    camRetry = setTimeout(() => { if (peers.size) camConnect(); }, 1500);
+    camRetry = setTimeout(camConnect, 1500);        // завжди: карта будується й без глядачів
   };
   ws.on("close", gone);
   ws.on("error", gone);
@@ -425,6 +486,7 @@ setInterval(() => {
   if (changed) gwState();
 }, 1000).unref();
 setInterval(gwState, 5000).unref();
+setInterval(() => { const d = mapDelta(); if (peers.size) toPeers(JSON.stringify(d)); }, 500).unref();
 
 server.on("upgrade", (req, socket, head) => {
   const user = new URL(req.url, "http://x").pathname === "/ws" ? sessionUser(req) : null;
@@ -438,9 +500,20 @@ server.on("upgrade", (req, socket, head) => {
     log("ws-open", user, clientIp(req));
     camConnect();
     gwState();
+    ws.send(JSON.stringify(mapper.full()));
     ws.on("message", (data, isBinary) => {
       if (isBinary) return;
       const cmd = data.toString().slice(0, 100);
+      if (cmd === "!map full") return ws.send(JSON.stringify(mapper.full()));
+      if (cmd.startsWith("!map ")) {             // скинути карту — той, хто керує (або коли ніхто)
+        if (!driver || driver === peer) {
+          log("map-cmd", user, cmd);
+          if (cmd === "!map recal") aruco.recalibrate();
+          else if (cmd === "!map scan") scan ? scanStop("user") : scanStart(user);
+          else if (mapper.command(cmd)) toPeers(JSON.stringify(mapper.full()));
+        }
+        return;
+      }
       if (cmd === "!take" || cmd === "!ask") return ask(peer);
       if (cmd === "!cancel") { if (peer.askAt) { peer.askAt = 0; gwState(); } return; }
       if (cmd.startsWith("!give ")) return answer(peer, +cmd.slice(6), true);
@@ -449,6 +522,7 @@ server.on("upgrade", (req, socket, head) => {
       if (!CMD_ALLOWED.has(cmd[0])) return;
       if (!driver) setDriver(peer);             // ніхто не керує — керує той, хто почав
       if (driver !== peer) return;              // глядач — команди ігноруються
+      if (scan && cmd[0] === "D") scanStop("driver");   // водій поїхав сам — огляд скасовано
       peer.lastCmd = Date.now();
       camSend(cmd);
     });
@@ -464,6 +538,7 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
+camConnect();
 server.listen(PORT, BIND, () => {
   log(`gateway: http://${BIND}:${PORT} -> camera ${CAMERA}; users: ${Object.keys(users).length}`);
   if (!Object.keys(users).length) log("УВАГА: немає жодного користувача — node server.js adduser <ім'я>");

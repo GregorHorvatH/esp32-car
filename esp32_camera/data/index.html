@@ -177,6 +177,8 @@
   .vctl input[type=range] { width: 160px; accent-color: var(--accent); }
   .vctl button { padding: 8px 12px; }
   select { font: inherit; color: var(--text); background: #232835; border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #mapCv { height: min(62vh, 560px); background: #0f1115; border-radius: 8px; touch-action: none; cursor: grab; }
+  #mapCard .tabs { flex-wrap: wrap; }
   .tabs { display: inline-flex; margin-left: 8px; vertical-align: middle; text-transform: none; letter-spacing: 0; }
   .tabs button { padding: 2px 10px; font-size: 12px; border-radius: 0; }
   .tabs button:first-child { border-radius: 6px 0 0 6px; } .tabs button:last-child { border-radius: 0 6px 6px 0; }
@@ -295,6 +297,12 @@
       R3 — серво в центр, хрестовина — фіксовані рухи, L1 (тримати) — повільно, R1 — підсвітка,
       △ — наступний пресет камери, □ / ○ — попередня / наступна мелодія, ✕ (тримати) — гудок,
       START — музика / наступний трек, SELECT — стоп музики</div>
+  </section>
+
+  <section class="card wide" id="mapCard" hidden>
+    <h2>Карта <span class="tabs"><button id="mapFollow" class="on">за машинкою</button><button id="mapFit">уся</button><button id="mapIn">+</button><button id="mapOut">−</button><button id="mapScan">🔄 огляд</button><button id="mapClear">очистити</button><button id="mapReset">усе з нуля</button><button id="mapRecal">калібрувати камеру</button></span> <a href="/markers" target="_blank" class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">мітки для друку</a></h2>
+    <canvas id="mapCv"></canvas>
+    <div class="muted" style="font-size:12px" id="mapInfo"></div>
   </section>
 
   <section class="card carOnly">
@@ -1012,12 +1020,175 @@ function renderGw(g) {
   box.hidden = !html;
 }
 
+
+// ---------- карта (рахує gateway/mapper.js; є лише на сторінці через посередника) ----------
+const MAP = { cell: 50, size: 400, grid: null, img: null, trail: [], pose: null, us: null, st: null,
+  k: 0.15, cx: 0, cy: 0, follow: true, raf: 0 };
+function mapColor(v, px, o) {        // невідомо — фон; вільно — сіре; зайнято — світле
+  if (v === 0) { px[o] = 15; px[o + 1] = 17; px[o + 2] = 21; px[o + 3] = 255; return; }
+  const t = Math.min(1, Math.abs(v) / 60);
+  const c = v < 0 ? [15 + 36 * t, 17 + 46 * t, 21 + 58 * t] : [15 + 225 * t, 17 + 200 * t, 21 + 150 * t];
+  px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = 255;
+}
+function mapMsg(m) {
+  if (m.full) {
+    MAP.cell = m.cell; MAP.size = m.size;
+    MAP.grid = new Int8Array(m.size * m.size);
+    const raw = atob(m.cells);
+    for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++)
+      MAP.grid[(m.y0 + y) * m.size + m.x0 + x] = (raw.charCodeAt(y * m.w + x) << 24) >> 24;
+    MAP.img = new ImageData(m.size, m.size);
+    for (let i = 0; i < MAP.grid.length; i++) mapColor(MAP.grid[i], MAP.img.data, i * 4);
+    MAP.trail = m.trail.slice();
+  } else if (MAP.grid) {
+    for (let i = 0; i < m.d.length; i += 2) { MAP.grid[m.d[i]] = m.d[i + 1]; mapColor(m.d[i + 1], MAP.img.data, m.d[i] * 4); }
+    MAP.trail.push(...m.tr);
+    if (MAP.trail.length > 8000) MAP.trail.splice(0, MAP.trail.length - 8000);
+  } else return send("!map full");
+  MAP.pose = m.pose; MAP.us = m.us; if (m.st) MAP.st = m.st;
+  if (m.mk) MAP.mk = m.mk; if (m.cam) MAP.cam = m.cam;
+  if (m.scan !== undefined) {
+    const b = $("mapScan");
+    b.textContent = m.scan >= 0 ? `⏹ огляд ${m.scan}%` : "🔄 огляд";
+    b.classList.toggle("on", m.scan >= 0);
+  }
+  $("mapCard").hidden = false;
+  if (!MAP.raf) MAP.raf = requestAnimationFrame(drawMap);
+}
+const mapOff = document.createElement("canvas");
+function drawMap() {
+  MAP.raf = 0;
+  const cv = $("mapCv"), dpr = devicePixelRatio || 1, W = cv.clientWidth * dpr, H = cv.clientHeight * dpr;
+  if (!W || !MAP.img) return;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const g = cv.getContext("2d"), k = MAP.k * dpr, S = MAP.size, C = MAP.cell;
+  if (MAP.follow && MAP.pose) { MAP.cx = MAP.pose[0]; MAP.cy = MAP.pose[1]; }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = "#0f1115"; g.fillRect(0, 0, W, H);
+  // світ (мм, y угору) -> екран
+  g.setTransform(k, 0, 0, -k, W / 2 - MAP.cx * k, H / 2 + MAP.cy * k);
+  if (mapOff.width !== S) { mapOff.width = S; mapOff.height = S; }
+  mapOff.getContext("2d").putImageData(MAP.img, 0, 0);
+  g.imageSmoothingEnabled = false;
+  // рядок 0 картинки — найнижчі y; вісь y уже перевернута, тож він і так опиняється внизу
+  g.drawImage(mapOff, -S / 2 * C, -S / 2 * C, S * C, S * C);
+  // сітка через 1 м
+  const half = S / 2 * C, px = 1 / k;
+  g.strokeStyle = "#ffffff10"; g.lineWidth = px;
+  g.beginPath();
+  const x0 = MAP.cx - W / 2 / k, x1 = MAP.cx + W / 2 / k, y0 = MAP.cy - H / 2 / k, y1 = MAP.cy + H / 2 / k;
+  for (let x = Math.ceil(x0 / 1000) * 1000; x <= x1; x += 1000) { g.moveTo(x, y0); g.lineTo(x, y1); }
+  for (let y = Math.ceil(y0 / 1000) * 1000; y <= y1; y += 1000) { g.moveTo(x0, y); g.lineTo(x1, y); }
+  g.stroke();
+  // слід
+  if (MAP.trail.length > 1) {
+    g.strokeStyle = "#4f9dff99"; g.lineWidth = 2 * px; g.lineJoin = "round";
+    g.beginPath(); g.moveTo(MAP.trail[0][0], MAP.trail[0][1]);
+    for (const t of MAP.trail) g.lineTo(t[0], t[1]);
+    g.stroke();
+  }
+  // промінь ультразвуку
+  const u = MAP.us;
+  if (u) {
+    const r = u[3] || 600, a = u[2], h = 10 * Math.PI / 180;
+    g.fillStyle = u[3] ? "#3ccf8e33" : "#8b93a51a";
+    g.beginPath(); g.moveTo(u[0], u[1]); g.arc(u[0], u[1], r, a - h, a + h); g.closePath(); g.fill();
+  }
+  // мітки ArUco: риска вздовж стіни, носик — куди дивиться мітка; бачимо зараз — промінь від машинки
+  const seen = new Set((MAP.cam && MAP.cam.seen) || []);
+  for (const [id, x, y, a, fixed] of MAP.mk || []) {
+    if (seen.has(id) && MAP.pose) {
+      g.strokeStyle = "#f2a54199"; g.lineWidth = 1.5 * px; g.setLineDash([6 * px, 4 * px]);
+      g.beginPath(); g.moveTo(MAP.pose[0], MAP.pose[1]); g.lineTo(x, y); g.stroke(); g.setLineDash([]);
+    }
+    g.save(); g.translate(x, y); g.rotate(a);
+    g.strokeStyle = fixed ? "#f2a541" : "#f2a54177"; g.lineWidth = 5 * px;
+    g.beginPath(); g.moveTo(0, -80); g.lineTo(0, 80); g.moveTo(0, 0); g.lineTo(60, 0); g.stroke();
+    g.restore();
+    g.save(); g.translate(x, y); g.scale(1, -1);
+    g.fillStyle = "#f2a541"; g.font = `bold ${13 * px}px system-ui`; g.fillText(id, 10 * px, -10 * px);
+    g.restore();
+  }
+  // машинка: корпус 150×200 мм, ніс — трикутник
+  const p = MAP.pose;
+  if (p) {
+    g.save(); g.translate(p[0], p[1]); g.rotate(p[2] - Math.PI / 2);
+    g.fillStyle = "#4f9dff"; g.strokeStyle = "#e6e8ee"; g.lineWidth = 1.5 * px;
+    g.beginPath(); g.rect(-75, -100, 150, 200); g.fill(); g.stroke();
+    g.fillStyle = "#e6e8ee"; g.beginPath(); g.moveTo(0, 100); g.lineTo(-45, 40); g.lineTo(45, 40); g.closePath(); g.fill();
+    g.restore();
+  }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = "#8b93a5"; g.font = `${11 * dpr}px system-ui`;
+  g.fillText("сітка 1 м", 8 * dpr, H - 8 * dpr);
+  const st = MAP.st;
+  $("mapInfo").textContent = p ? `x ${(p[0] / 1000).toFixed(2)} м, y ${(p[1] / 1000).toFixed(2)} м, курс ${(Math.round(90 - p[2] * 180 / Math.PI) % 360 + 360) % 360}°` +
+    (st ? ` · замірів ${st.samples}, загублено ${st.lost}` : "") + mapCamInfo() : "";
+}
+function mapCamInfo() {
+  const c = MAP.cam, mk = MAP.mk || [];
+  if (!c) return "";
+  const parts = [];
+  parts.push(c.seen.length ? `бачу мітки ${c.seen.join(", ")}` : "міток не бачу");
+  parts.push(`на карті ${mk.filter(m => m[4]).length}`);
+  if (MAP.st && MAP.st.fixes) parts.push(`виправлень ${MAP.st.fixes}`);
+  parts.push(c.calibrated ? `камера відкалібрована (f ${c.f})` : `камера калібрується (${c.fN}/20): станьте носом прямо до мітки, рівно наклеєної на стіну, на 0,4–1,5 м і не рухайтесь ~2 с`);
+  return " · " + parts.join(" · ");
+}
+function mapFit() {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  const S = MAP.size, C = MAP.cell;
+  if (MAP.grid) for (let i = 0; i < MAP.grid.length; i++) if (MAP.grid[i]) {
+    const x = (i % S - S / 2) * C, y = (Math.floor(i / S) - S / 2) * C;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x + C); y0 = Math.min(y0, y); y1 = Math.max(y1, y + C);
+  }
+  for (const t of MAP.trail) { x0 = Math.min(x0, t[0]); x1 = Math.max(x1, t[0]); y0 = Math.min(y0, t[1]); y1 = Math.max(y1, t[1]); }
+  if (!isFinite(x0)) return;
+  const cv = $("mapCv");
+  MAP.cx = (x0 + x1) / 2; MAP.cy = (y0 + y1) / 2;
+  MAP.k = Math.min(cv.clientWidth / (x1 - x0 + 600), cv.clientHeight / (y1 - y0 + 600), 0.6);
+}
+function mapFollow(on) { MAP.follow = on; $("mapFollow").classList.toggle("on", on); }
+function mapZoom(f) { MAP.k = Math.max(0.02, Math.min(1, MAP.k * f)); drawMap(); }
+$("mapFollow").onclick = () => { mapFollow(!MAP.follow); drawMap(); };
+$("mapFit").onclick = () => { mapFollow(false); mapFit(); drawMap(); };
+$("mapIn").onclick = () => mapZoom(1.4);
+$("mapOut").onclick = () => mapZoom(1 / 1.4);
+$("mapScan").onclick = () => send("!map scan");   // вдруге — зупинити
+$("mapClear").onclick = () => { if (confirm("Стерти стіни й слід? Мітки лишаються на своїх місцях.")) send("!map clear"); };
+$("mapReset").onclick = () => { if (confirm("Стерти все, разом із мітками? Машинка стане в (0, 0) носом угору, мітки заносяться заново.")) send("!map reset"); };
+$("mapRecal").onclick = () => { if (confirm("Калібрувати камеру заново? Станьте носом прямо до мітки на стіні на 0,4–1,5 м і не рухайтесь ~2 с.")) send("!map recal"); };
+(() => {
+  const cv = $("mapCv"), pts = new Map();
+  let pinch = 0;
+  cv.addEventListener("pointerdown", e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); });
+  cv.addEventListener("pointermove", e => {
+    const q = pts.get(e.pointerId);
+    if (!q) return;
+    if (pts.size === 1) {
+      mapFollow(false);
+      MAP.cx -= (e.clientX - q[0]) / MAP.k; MAP.cy += (e.clientY - q[1]) / MAP.k;
+    }
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) MAP.k = Math.max(0.02, Math.min(1, MAP.k * d / pinch));
+      pinch = d;
+    }
+    drawMap();
+  });
+  const up = e => { pts.delete(e.pointerId); if (pts.size < 2) pinch = 0; };
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+  cv.addEventListener("wheel", e => { e.preventDefault(); mapZoom(e.deltaY < 0 ? 1.15 : 1 / 1.15); }, { passive: false });
+  addEventListener("resize", () => drawMap());
+})();
+
 function connect() {
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
   const conn = $("conn");
   ws.onopen = () => { conn.textContent = "онлайн"; conn.className = "pill ok"; };
   ws.onmessage = e => {
-    try { const d = JSON.parse(e.data); d.gw ? renderGw(d.gw) : render(d); } catch (err) { console.error(err); }
+    try { const d = JSON.parse(e.data); d.map ? mapMsg(d.map) : d.gw ? renderGw(d.gw) : render(d); } catch (err) { console.error(err); }
   };
   ws.onclose = () => {
     conn.textContent = "немає зв'язку"; conn.className = "pill bad";

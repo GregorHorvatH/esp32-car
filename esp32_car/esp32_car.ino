@@ -27,6 +27,7 @@
 #include "cam_link.h"
 #include "sensors.h"
 #include "safety.h"
+#include "odometry.h"
 
 Telemetry telemetry = {{0, 0, 0, 0}, SERVO_CENTER, -1, 0, 0};
 
@@ -116,6 +117,7 @@ void motorTask(void *) {
       wanted = DRIVE_STOP;                    // тайм-аут: команди припинились
     }
     Drive out = safetyFilter(wanted);
+    odoDrive(out);                            // шлях для карти: що насправді на колесах
     if (out != current) {                     // надсилаємо тільки при зміні
       motorsDrive(out);
       current = out;

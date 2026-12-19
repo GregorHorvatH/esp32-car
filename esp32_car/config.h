@@ -54,6 +54,15 @@ constexpr bool SAFETY_BRAKE_DEFAULT = true;
 // займає ~третину каналу машинка -> камера, тому зазвичай вимкнено.
 constexpr bool SAFETY_LOG = false;
 
+// ---------- Одометрія для карти (odometry.h) ----------
+// Швидкість на 100% потужності і потужність, з якої колеса рушають. Заміряно ультразвуком
+// перед стіною (2026-12-08, свіжі акумулятори): на 255 — ~360 мм/с, на 160 — ~235 мм/с.
+// Тонке калібрування — на сервері (gateway/mapper.js).
+constexpr uint16_t ODO_WHEEL_MM_S = 360;
+constexpr uint8_t  ODO_STALL_PCT  = 36;
+constexpr uint8_t  ODO_SAMPLES    = 16;       // буфер замірів ультразвуку (20/с)
+constexpr uint8_t  ODO_SEND       = 10;       // скільки останніх у кожному пакеті (пакет — 5/с, тобто запас на 2 загублені)
+
 // ---------- Машинка ----------
 constexpr int      CAR_SPEED       = 255;  // 0..255
 constexpr uint32_t MOVE_TIMEOUT_MS = 150;  // немає команди руху -> стоп
