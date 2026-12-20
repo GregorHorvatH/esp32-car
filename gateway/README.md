@@ -8,6 +8,34 @@
 - **server.js** відповідає за вхід за логіном і паролем, роздає одне відео всім глядачам і допускає лише одного водія. Глядач може попросити керування: водій бачить запит на відео й натискає «Віддати» або «Ні». Якщо водій 20 с нічого не робить, керування переходить саме; без відповіді запит згасає за хвилину.
 - Прошивка машинки й OTA камери звідси недоступні, лише вдома напряму (http://192.168.0.230).
 
+## Запуск на Mac (тимчасово, вручну)
+
+Gateway запускається двома командами. Перша запускає сам посередник; він працює, доки відкритий термінал, а зупиняє його Ctrl+C:
+
+```bash
+cd ~/Documents/dev/arduino/gateway && node server.js
+```
+
+Друга, в іншому вікні терміналу, відкриває доступ з інтернету через Tailscale Funnel і працює у фоні:
+
+```bash
+/Applications/Tailscale.app/Contents/MacOS/Tailscale funnel --bg 8080
+```
+
+Публічну адресу `https://….ts.net` показує команда:
+
+```bash
+/Applications/Tailscale.app/Contents/MacOS/Tailscale funnel status
+```
+
+Щоб вимкнути доступ з інтернету:
+
+```bash
+/Applications/Tailscale.app/Contents/MacOS/Tailscale funnel --https=443 off
+```
+
+Користувачі створюються так само, як на ПК (див. крок 3 нижче), командами в теці `~/Documents/dev/arduino/gateway`.
+
 ## Встановлення на ПК (DietPi / Debian)
 
 1. **Node.js 18+**: `dietpi-software install 9` або `sudo apt install nodejs npm`. Перевірити: `node -v`.
