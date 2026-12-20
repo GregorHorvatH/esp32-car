@@ -11,6 +11,9 @@ void musicStop();
 // Гудок: звучить HORN_HOLD_MS після останнього виклику — викликати повторно, доки тримають кнопку.
 // Грає поверх мелодії, мелодія при цьому не зупиняється.
 void musicHorn();
+// Пін зумера на час мови (speech.cpp): віддати / забрати назад у LEDC
+void musicReleasePin();
+void musicAttachPin();
 
 const char *musicTrackName(int track);   // назва треку (для метрик)
 int musicTrackCount();

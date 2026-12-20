@@ -22,7 +22,9 @@ static uint16_t s_noteFreq = REST;                 // що зараз має г�
 static volatile bool s_hornOn = false;
 static volatile uint32_t s_hornUntil = 0;
 
+static volatile bool s_released = false;   // пін зараз у мови — LEDC не чіпаємо
 static void out(uint16_t freq) {
+  if (s_released) return;                         // пін зараз у мови (speech.cpp)
   if (freq == REST) {
     ledcWrite(s_pin, 0);
   } else {
@@ -131,6 +133,14 @@ static void musicTask(void *) {
     }
     noteStart = noteEnd;
   }
+}
+
+
+void musicReleasePin() { s_released = true; ledcDetach(s_pin); }
+void musicAttachPin() {
+  ledcAttachChannel(s_pin, 1000, BUZZER_BITS, BUZZER_CHANNEL);
+  ledcWrite(s_pin, 0);
+  s_released = false;
 }
 
 void musicBegin(uint8_t buzzerPin, float duty) {

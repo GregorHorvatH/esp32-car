@@ -379,7 +379,7 @@ static esp_err_t photoHandler(httpd_req_t *req) {
 
 static void handleCommand(char *cmd) {
   switch (cmd[0]) {
-    case 'D': case 'S': case 'C': case 'M': case 'X': case 'B': case 'G':
+    case 'D': case 'S': case 'C': case 'M': case 'X': case 'B': case 'G': case 'T':
       linkSend(cmd);                       // керування машинкою — по дроту
       break;
     case 'Y': s_sysWantAt = millis(); break;   // сторінка показує картку «Система»

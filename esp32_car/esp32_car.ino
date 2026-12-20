@@ -21,6 +21,7 @@
 #include "motors.h"
 #include "servo_ctl.h"
 #include "music.h"
+#include "speech.h"
 #include "gamepad.h"
 #include "telemetry.h"
 #include "web.h"
@@ -150,6 +151,7 @@ void setup() {
 #endif
   motorsBegin(PIN_MOTOR_RX, PIN_MOTOR_TX);
   musicBegin(PIN_BUZZER, BUZZER_DUTY);
+  speechBegin(PIN_BUZZER, SPEECH_VOLUME);
 
   // перевірка серво: крайні положення, потім центр
   servoBegin(PIN_SERVO);

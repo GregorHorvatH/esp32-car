@@ -3,6 +3,7 @@
 #include "controls.h"
 #include "telemetry.h"
 #include "music.h"
+#include "speech.h"
 #include "gamepad.h"
 #include "safety.h"
 #include <esp_app_desc.h>
@@ -28,6 +29,13 @@ void remoteCommand(const char *cmd) {
     }
     case 'B': musicHorn(); break;                 // гудок — повторювати, доки тримають
     case 'X': musicStop(); break;
+    case 'T':                                     // "T текст" — сказати (англійською, SAM)
+      if (cmd[1] == 'V') {                        // "TV швидкість висота горло рот підсилення" — голос
+        int v[5];
+        if (sscanf(cmd + 2, "%d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4]) == 5)
+          speechSetVoice({ (uint8_t)v[0], (uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3], (uint8_t)v[4] });
+      } else speechSay(cmd + 1);
+      break;
     case 'G': {                                   // "G w 0|1" віртуальна стіна, "G b 0|1" гальмо
       char what = 0; int on = 0;
       if (sscanf(cmd + 1, " %c %d", &what, &on) == 2) {
@@ -79,6 +87,8 @@ void remoteSystemJson(JsonBuf &j) {
   if (!fw[0]) esp_app_get_elf_sha256(fw, sizeof(fw));     // відбиток прошивки: змінюється з кожною збіркою
   const esp_partition_t *run = esp_ota_get_running_partition();   // слот, з якого запущена (app0/app1) 
   j.add("\"up\":%lu,\"fw\":\"%s\",\"slot\":\"%s\"", (unsigned long)millis(), fw, run ? run->label : "?");
+  const SpeechVoice &sv = speechVoice();
+  j.add(",\"voice\":[%u,%u,%u,%u,%u]", sv.speed, sv.pitch, sv.throat, sv.mouth, sv.gain);
   j.add(",\"rst\":%d", (int)esp_reset_reason());   // чому перезапускалась (esp_reset_reason_t): 9 — просіло живлення
   j.add(",\"heap\":{\"free\":%u,\"min\":%u,\"blk\":%u}", (unsigned)ESP.getFreeHeap(),
         (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());

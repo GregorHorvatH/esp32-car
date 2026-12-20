@@ -99,6 +99,12 @@
   .vbusy { position: absolute; left: 50%; top: 45%; translate: -50% -50%; z-index: 2; text-align: center; max-width: min(90%, 360px);
            background: #05101add; border: 1px solid #ffc14d88; border-radius: 10px; padding: 12px 16px; color: #ffd36b; font-weight: 600; }
   .vbusy[hidden] { display: none; }
+  .sayRow { display: flex; gap: 6px; margin-top: 8px; }
+  .sayRow input { flex: 1; min-width: 0; }
+  .voiceBox { margin-top: 8px; font-size: 13px; }
+  .voiceBox summary { cursor: pointer; color: var(--dim); }
+  .voiceBox .sl { grid-template-columns: 92px 1fr 34px; }
+  .voiceHint { font-size: 12px; margin: 4px 0 6px; }
   /* фото: попередній перегляд поверх відео */
   .photoGrp { display: inline-flex; gap: 4px; align-items: center; }
   .photoGrp select { width: auto; }
@@ -326,6 +332,31 @@
             <button data-cmd="M">♪ Грати / далі</button>
             <button data-horn class="honk"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.3c0-.9 1.4-.9 1.4 0v.9H11c3.6 0 6.2-2 8.6-4.9.7-.8 2-.4 2 .7v13.9c0 1-1.2 1.5-1.9.7l-3.5-3.8"/><path d="M2.2 8.3v6.4c0 .9 1.4.9 1.4 0v-1.6h1.8c-.7 2.6 1 5 3.6 5h3c1.9 0 3.5-1.4 3.9-3.3"/><rect x="8" y="12.4" width="5.6" height="2.8" rx="1.4"/></svg> Гудок</button>
           </div>
+          <form class="sayRow" id="sayForm" title="Машинка скаже це зумером (синтез SAM, лише англійською)">
+            <input id="sayText" maxlength="100" placeholder="Що сказати (англійською): hello, I am a robot car" autocomplete="off">
+            <button>🗣 Сказати</button>
+          </form>
+          <details class="voiceBox" id="voiceBox">
+            <summary>Голос машинки</summary>
+            <div class="sl"><span>Голос</span>
+              <select id="voicePreset">
+                <option value="">— свій —</option>
+                <option value="72,64,128,128">SAM (звичайний)</option>
+                <option value="72,64,110,160">Ельф (вищий)</option>
+                <option value="92,60,190,190">Робот</option>
+                <option value="82,72,110,105">Застуджений</option>
+                <option value="82,32,145,145">Бабуся (високий)</option>
+                <option value="100,64,150,200">Інопланетянин</option>
+              </select><span></span></div>
+            <div class="sl"><span>Швидкість</span><input type="range" id="vSpeed" min="40" max="160" data-k="0"><b></b></div>
+            <div class="sl"><span>Висота</span><input type="range" id="vPitch" min="20" max="120" data-k="1"><b></b></div>
+            <div class="sl"><span>Горло</span><input type="range" id="vThroat" min="60" max="220" data-k="2"><b></b></div>
+            <div class="sl"><span>Рот</span><input type="range" id="vMouth" min="60" max="220" data-k="3"><b></b></div>
+            <div class="sl"><span>Підсилення</span><input type="range" id="vGain" min="1" max="16" data-k="4"><b></b></div>
+            <div class="dim voiceHint">Швидкість: більше — повільніше. Висота: менше — вищий голос (зумер краще відтворює високі).
+              Зміни зберігаються в машинці. «▶ Тест» каже фразу з поля вище.</div>
+            <button type="button" id="voiceTest">▶ Тест</button>
+          </details>
         </div>
       </div>
 
@@ -556,7 +587,7 @@ const RST = { 1: "увімкнули живлення", 2: "вивід EN (кн�
 let camTasks = null, carSys = null;
 function renderSystem(d) {
   if (d.cam.tasks) camTasks = d.cam.tasks;
-  if (d.car && d.car.s) carSys = d.car.s;
+  if (d.car && d.car.s) { carSys = d.car.s; voiceSync(d.car.s); }
   if (!d.car) carSys = null;
   const sys = dev === "cam" ? { ...d.cam, tasks: camTasks } : carSys;
   const set = (id, v) => $(id).textContent = v;
@@ -738,6 +769,40 @@ $("photoBtn").onclick = async () => {
   } finally { btn.disabled = false; btn.blur(); }
 };
 $("photoClose").onclick = () => { $("photoView").hidden = true; };
+// Голос машинки: "TV швидкість висота горло рот підсилення"; машинка зберігає й повертає в car.s.voice
+const VOICE_IDS = ["vSpeed", "vPitch", "vThroat", "vMouth", "vGain"];
+let voiceTouch = 0, voiceTimer = null;
+function voiceVals() { return VOICE_IDS.map(id => +$(id).value); }
+function voiceShow(v) {
+  VOICE_IDS.forEach((id, i) => { $(id).value = v[i]; $(id).nextElementSibling.textContent = v[i]; });
+  const key = v.slice(0, 4).join(",");
+  $("voicePreset").value = [...$("voicePreset").options].some(o => o.value === key) ? key : "";
+}
+function voiceSend() {
+  voiceTouch = Date.now();
+  clearTimeout(voiceTimer);
+  voiceTimer = setTimeout(() => send("TV " + voiceVals().join(" ")), 150);
+}
+VOICE_IDS.forEach(id => $(id).oninput = () => { voiceShow(voiceVals()); voiceSend(); });
+$("voicePreset").onchange = e => {
+  if (!e.target.value) return;
+  voiceShow([...e.target.value.split(",").map(Number), +$("vGain").value]); voiceSend();
+};
+$("voiceTest").onclick = () => {
+  const t = $("sayText").value.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 100) || "hello, I am a robot car";
+  clearTimeout(voiceTimer); send("TV " + voiceVals().join(" ")); setTimeout(() => send("T " + t), 120);
+};
+// значення з машинки (раз на секунду), якщо їх зараз не крутять
+function voiceSync(s) { if (s && s.voice && Date.now() - voiceTouch > 2500) voiceShow(s.voice); }
+
+// Мова на машинці: "T текст" (синтез SAM на зумері, лише латиниця)
+$("sayForm").onsubmit = e => {
+  e.preventDefault();
+  const t = $("sayText").value.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 100);
+  if (!t) return;
+  send("T " + t);
+  $("sayText").select();
+};
 let videoOn = true, retry = null;
 // Стан відео — таблетка "камера" в заголовку
 function camPill(text, cls) { $("cam").textContent = text; $("cam").className = "pill" + (cls ? " " + cls : ""); }
