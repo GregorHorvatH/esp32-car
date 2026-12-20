@@ -16,7 +16,8 @@ static constexpr int    MAX_SOCKETS = 6;        // HTTP + WebSocket з'єдна�
 static constexpr int    MAX_TASKS   = 32;
 static constexpr size_t JSON_SIZE   = 5120;     // власні метрики + JSON машинки
 static constexpr size_t CAR_JSON    = 1536;
-static constexpr int    STREAM_MAX_CLIENTS = 2;
+static constexpr int    STREAM_MAX_CLIENTS = 1;   // відео — одному глядачу (два без PSRAM тягнуть погано);
+                                                  // інший може забрати його собі: /stream?take=1
 
 static httpd_handle_t s_server = nullptr;
 static httpd_handle_t s_stream = nullptr;
@@ -147,6 +148,7 @@ static int s_refs = 0, s_taken = 0;             // скільки його за�
 static uint32_t s_seq = 0;                      // номер поточного кадру
 static bool s_capRunning = false;
 static volatile uint32_t s_capNull = 0, s_capWait = 0, s_capLen = 0;   // діагностика знімача
+static volatile bool s_photo = false, s_capIdle = false;   // фото: знімач відео стоїть, сенсор у фото
 
 static void frameRelease() {
   camera_fb_t *done = nullptr;
@@ -173,6 +175,8 @@ static void captureTask(void *) {
     portEXIT_CRITICAL(&s_streamMux);
     if (stop && !busy) break;
     if (busy) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }   // попередній кадр ще надсилають
+    if (s_photo) { s_capIdle = true; vTaskDelay(pdMS_TO_TICKS(5)); continue; }   // знімають фото — чекаємо
+    s_capIdle = false;
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) { s_capNull++; vTaskDelay(pdMS_TO_TICKS(20)); continue; }
     s_capLen = fb->len;
@@ -189,12 +193,17 @@ static void captureTask(void *) {
 }
 
 // Кожен глядач — окрема задача: сервер не блокується, кілька вкладок дивляться одночасно
+static volatile uint32_t s_streamGen = 0;   // хто забрав відео — збільшує; старий потік бачить і завершується
+struct StreamArg { httpd_req_t *req; uint32_t gen; };
 static void streamTask(void *arg) {
-  httpd_req_t *req = (httpd_req_t *)arg;
+  StreamArg *sa = (StreamArg *)arg;
+  httpd_req_t *req = sa->req;
+  const uint32_t gen = sa->gen;
+  free(sa);
   char hdr[96];
   uint32_t seq = 0;
   esp_err_t r = ESP_OK;
-  while (r == ESP_OK && !s_streamPaused) {
+  while (r == ESP_OK && !s_streamPaused && gen == s_streamGen) {
     camera_fb_t *f = frameTake(seq);
     if (!f) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
     int hl = snprintf(hdr, sizeof(hdr), "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)f->len);
@@ -204,6 +213,7 @@ static void streamTask(void *arg) {
       r = httpd_resp_send_chunk(req, (const char *)f->buf + off, min((size_t)2048, f->len - off));
     frameRelease();
   }
+  if (r == ESP_OK) httpd_resp_send_chunk(req, nullptr, 0);   // відео забрали — закриваємо потік, сторінка одразу покаже «зайнято»
   httpd_req_async_handler_complete(req);
   portENTER_CRITICAL(&s_streamMux);
   s_streamClients--;
@@ -212,12 +222,25 @@ static void streamTask(void *arg) {
 }
 
 static esp_err_t streamHandler(httpd_req_t *req) {
+  // ?take=1 — забрати відео в того, хто дивиться зараз (кнопка «Дивитися тут» на сторінці)
+  char q[32] = "", v[4] = "";
+  bool take = httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+              httpd_query_key_value(q, "take", v, sizeof(v)) == ESP_OK && v[0] == '1';
+  if (take && !s_streamPaused && s_streamClients >= STREAM_MAX_CLIENTS) {
+    s_streamGen++;                                   // старий потік завершиться після поточного шматка
+    for (int t = 0; t < 100 && s_streamClients >= STREAM_MAX_CLIENTS; t++) vTaskDelay(pdMS_TO_TICKS(10));
+  }
   portENTER_CRITICAL(&s_streamMux);
-  bool full = s_streamPaused || s_streamClients >= STREAM_MAX_CLIENTS;
+  bool full = s_streamPaused || (!take && s_streamClients >= STREAM_MAX_CLIENTS);
   bool startCap = false;
+  uint32_t gen = s_streamGen;
   if (!full) { s_streamClients++; if (!s_capRunning) { s_capRunning = true; startCap = true; } }
   portEXIT_CRITICAL(&s_streamMux);
-  if (full) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "too many viewers");
+  if (full) {                                        // зайнято: сторінка покаже «дивиться інший глядач»
+    httpd_resp_set_status(req, "409 Conflict");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    return httpd_resp_sendstr(req, s_streamPaused ? "paused" : "busy");
+  }
   if (startCap && xTaskCreatePinnedToCore(captureTask, "capture", 3072, nullptr, 2, nullptr, 1) != pdPASS) {
     portENTER_CRITICAL(&s_streamMux);
     s_capRunning = false;
@@ -229,9 +252,12 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
 
   httpd_req_t *copy = nullptr;
-  if (httpd_req_async_handler_begin(req, &copy) == ESP_OK &&
-      xTaskCreatePinnedToCore(streamTask, "stream", 3072, copy, 2, nullptr, 1) == pdPASS)
-    return ESP_OK;
+  StreamArg *sa = nullptr;
+  if (httpd_req_async_handler_begin(req, &copy) == ESP_OK && (sa = (StreamArg *)malloc(sizeof(StreamArg)))) {
+    *sa = { copy, gen };
+    if (xTaskCreatePinnedToCore(streamTask, "stream", 3072, sa, 2, nullptr, 1) == pdPASS) return ESP_OK;
+    free(sa);
+  }
 
   if (copy) httpd_req_async_handler_complete(copy);
   portENTER_CRITICAL(&s_streamMux);
@@ -261,6 +287,79 @@ static esp_err_t captureHandler(httpd_req_t *req) {
   if (!fb) return httpd_resp_send_500(req);
   esp_err_t r = httpd_resp_send(req, (const char *)fb->buf, fb->len);
   esp_camera_fb_return(fb);
+  return r;
+}
+
+// Фото у великій роздільності: http://<адреса>:81/photo?fs=14&q=12  (fs — framesize_t, 14 = 1280x1024)
+// Буфер кадру тут той самий, що й для відео (~30 КБ, див. config.h): сенсор на мить перемикається
+// у велику роздільність, а стиснений JPEG має вміститися в буфер. Не вмістився (драйвер такий кадр
+// пропускає) — стискаємо сильніше і пробуємо ще. Відео на цей час стоїть (~0,5 с), глядачі не відключаються.
+// Межа — 1280x1024: на 1600x1200 і більше сенсор не віддає кадрів навіть зі стисненням 40–50
+// (тобто справа не в буфері). Більший буфер на час фото теж не виходить: вільно ~92 КБ, але
+// одним шматком лише ~51 КБ, а драйверу під VGA треба 61 КБ суцільно.
+// Відповідь: JPEG + заголовок X-Photo "ширина висота якість мс" або 503 з поясненням.
+static esp_err_t photoHandler(httpd_req_t *req) {
+  static volatile bool busy = false;
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Photo");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  if (busy || s_streamPaused) { httpd_resp_set_status(req, "503 Service Unavailable"); return httpd_resp_sendstr(req, "busy"); }
+  busy = true;
+  char q[40] = "", v[8] = "";
+  int fs = FRAMESIZE_SXGA, qual = -1;
+  if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+    if (httpd_query_key_value(q, "fs", v, sizeof(v)) == ESP_OK) fs = atoi(v);
+    if (httpd_query_key_value(q, "q", v, sizeof(v)) == ESP_OK) qual = atoi(v);
+  }
+  fs = constrain(fs, (int)FRAMESIZE_VGA, (int)FRAMESIZE_SXGA);
+  // 1280x1024 при якості 12 — 30–31 КБ, впритул до буфера (30 КБ): кадр, що не влазить, драйвер чекає 4 с.
+  // Навіть 15 у світлій кімнаті дає 29–30 КБ. Тому для нього за замовчуванням 20 (запас), для менших — 12.
+  if (qual < 0) qual = fs >= FRAMESIZE_SXGA ? 20 : 12;
+  qual = constrain(qual, 4, 50);
+
+  // зупиняємо знімач відео (він дочекається, поки поточний кадр розберуть)
+  s_capIdle = false; s_photo = true;
+  for (int t = 0; t < 300 && s_capRunning && !s_capIdle; t++) vTaskDelay(pdMS_TO_TICKS(5));
+
+  uint32_t t0 = millis();
+  sensor_t *sn = esp_camera_sensor_get();
+  const framesize_t oldFs = sn->status.framesize;
+  const int oldQ = sn->status.quality;
+  sn->set_quality(sn, qual);
+  sn->set_framesize(sn, (framesize_t)fs);
+  camera_fb_t *fb = nullptr;
+  for (int skip = 0; skip < 2; skip++)            // кадр зі старого режиму і перехідний — викидаємо
+    if (camera_fb_t *d = esp_camera_fb_get()) esp_camera_fb_return(d);
+  for (int tries = 0; tries < 4; tries++) {
+    fb = esp_camera_fb_get();
+    if (fb && fb->len > 2 && fb->buf[0] == 0xFF && fb->buf[1] == 0xD8 &&
+        fb->buf[fb->len - 2] == 0xFF && fb->buf[fb->len - 1] == 0xD9) break;   // цілий JPEG
+    if (fb) { esp_camera_fb_return(fb); fb = nullptr; }
+    if (qual >= 50) break;
+    qual = min(qual + 6, 50);                     // не вмістився — стискаємо сильніше
+    sn->set_quality(sn, qual);
+  }
+  uint32_t ms = millis() - t0;
+
+  esp_err_t r;
+  if (fb) {
+    char info[48];
+    snprintf(info, sizeof(info), "%u %u %d %u", (unsigned)resolution[fs].width, (unsigned)resolution[fs].height, qual, (unsigned)ms);
+    httpd_resp_set_type(req, "image/jpeg");
+    httpd_resp_set_hdr(req, "X-Photo", info);
+    r = httpd_resp_send(req, (const char *)fb->buf, fb->len);
+    esp_camera_fb_return(fb);
+  } else {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    r = httpd_resp_sendstr(req, "too big");
+  }
+
+  // назад у режим відео
+  sn->set_framesize(sn, oldFs);
+  sn->set_quality(sn, oldQ);
+  if (camera_fb_t *d = esp_camera_fb_get()) esp_camera_fb_return(d);   // останній великий кадр — геть
+  s_photo = false;
+  busy = false;
   return r;
 }
 
@@ -457,6 +556,7 @@ static void buildMetrics(int viewers) {
 
   // --- камера ---
   j.add("{\"cam\":{\"up\":%lu", (unsigned long)now);
+  j.add(",\"rst\":%d", (int)esp_reset_reason());   // чому перезапускалась (esp_reset_reason_t)
   j.add(",\"heap\":{\"free\":%u,\"min\":%u,\"blk\":%u}", (unsigned)ESP.getFreeHeap(),
         (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   if (s_staMode) j.add(",\"wifi\":{\"mode\":\"STA\",\"rssi\":%d,\"drops\":%u,\"reason\":%u}", WiFi.RSSI(),
@@ -590,7 +690,7 @@ void webBegin() {
   sc.ctrl_port = 32769;                   // інший, ніж у першого сервера
   sc.core_id = 1;
   sc.stack_size = 3072;
-  sc.max_open_sockets = STREAM_MAX_CLIENTS + 2;
+  sc.max_open_sockets = STREAM_MAX_CLIENTS + 3;   // + місце для запитів «забрати відео» й /capture
   sc.lru_purge_enable = true;
   sc.send_wait_timeout = 3;
   err = httpd_start(&s_stream, &sc);
@@ -604,6 +704,9 @@ void webBegin() {
     httpd_uri_t cap = {};
     cap.uri = "/capture"; cap.method = HTTP_GET; cap.handler = captureHandler;
     httpd_register_uri_handler(s_stream, &cap);
+    httpd_uri_t ph = {};
+    ph.uri = "/photo"; ph.method = HTTP_GET; ph.handler = photoHandler;
+    httpd_register_uri_handler(s_stream, &ph);
   }
 
 #if DEBUG_SERIAL

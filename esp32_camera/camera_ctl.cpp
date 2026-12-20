@@ -32,7 +32,7 @@ static camera_config_t makeConfig(size_t fbCount) {
   c.ledc_timer = LEDC_TIMER_0;
   c.ledc_channel = LEDC_CHANNEL_0;
   c.pixel_format = PIXFORMAT_JPEG;
-  c.frame_size = CAMERA_MAX_FRAMESIZE;   // буфери виділяються під максимальний розмір
+  c.frame_size = CAMERA_BUF_FRAMESIZE;   // буфер виділяється під цей розмір (див. config.h)
   c.jpeg_quality = CAMERA_JPEG_QUALITY;
   c.fb_count = fbCount;
   c.fb_location = CAMERA_FB_IN_DRAM;     // PSRAM на цьому модулі немає
@@ -40,6 +40,17 @@ static camera_config_t makeConfig(size_t fbCount) {
   // і не забирає процесор у Wi-Fi
   c.grab_mode = fbCount > 1 ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;
   return c;
+}
+
+// Налаштування сенсора після запуску драйвера: рекомендовані для OV3660, орієнтація, збережені параметри
+static void sensorSetup() {
+  sensor_t *s = esp_camera_sensor_get();
+  if (s->id.PID == OV3660_PID) {         // рекомендовані налаштування для OV3660
+    s->set_brightness(s, 1);
+    s->set_saturation(s, -2);
+  }
+  applyOrientation();
+  paramsBegin();
 }
 
 bool cameraBegin() {
@@ -51,17 +62,10 @@ bool cameraBegin() {
     if (esp_camera_init(&c) != ESP_OK) return false;
   }
 
-  sensor_t *s = esp_camera_sensor_get();
-  if (s->id.PID == OV3660_PID) {         // рекомендовані налаштування для OV3660
-    s->set_brightness(s, 1);
-    s->set_saturation(s, -2);
-  }
-
   s_prefs.begin("camera", false);
   s_vflip = s_prefs.getBool("vflip", s_vflip);
   s_hmirror = s_prefs.getBool("hmirror", s_hmirror);
-  applyOrientation();
-  paramsBegin();
+  sensorSetup();
   cameraSetFrameSize(CAMERA_START_FRAMESIZE);
 
   ledcAttachChannel(PIN_LIGHT, LIGHT_FREQ, 8, LIGHT_CHANNEL);

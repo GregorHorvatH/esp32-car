@@ -79,6 +79,7 @@ void remoteSystemJson(JsonBuf &j) {
   if (!fw[0]) esp_app_get_elf_sha256(fw, sizeof(fw));     // відбиток прошивки: змінюється з кожною збіркою
   const esp_partition_t *run = esp_ota_get_running_partition();   // слот, з якого запущена (app0/app1) 
   j.add("\"up\":%lu,\"fw\":\"%s\",\"slot\":\"%s\"", (unsigned long)millis(), fw, run ? run->label : "?");
+  j.add(",\"rst\":%d", (int)esp_reset_reason());   // чому перезапускалась (esp_reset_reason_t): 9 — просіло живлення
   j.add(",\"heap\":{\"free\":%u,\"min\":%u,\"blk\":%u}", (unsigned)ESP.getFreeHeap(),
         (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 

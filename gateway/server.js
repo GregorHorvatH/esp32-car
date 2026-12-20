@@ -273,11 +273,17 @@ const server = http.createServer(async (req, res) => {
       const gz = /\bgzip\b/.test(req.headers["accept-encoding"] || "");
       return send(res, 200, "text/html; charset=utf-8", gz ? zlib.gzipSync(html) : html, gz ? { "Content-Encoding": "gzip" } : {});
     }
-    if (p === "/stream") return video.add(req, res, user);
+    if (p === "/stream") return video.add(req, res, user, url.searchParams.get("take") === "1");
     if (p === "/melodies.json") {               // ноти мелодій машинки — для звуку в браузері
       const r = await cameraGet(p);
       const extra = r.headers["content-encoding"] ? { "Content-Encoding": r.headers["content-encoding"] } : {};
       return send(res, r.status, "application/json", r.body, { ...extra, "Cache-Control": "max-age=3600" });
+    }
+    if (p === "/photo") {                       // фото у великій роздільності (камера, порт 81)
+      const fs = String(+url.searchParams.get("fs") || 14);
+      const r = await cameraGet("/photo?fs=" + fs, 81, 30000);
+      const extra = r.headers["x-photo"] ? { "X-Photo": r.headers["x-photo"], "Cache-Control": "no-store" } : {};
+      return send(res, r.status, r.headers["content-type"] || "application/octet-stream", r.body, extra);
     }
     if (p === "/capture" || p === "/car/tracks" || p === "/car/status") {
       const r = await cameraGet(p, p === "/capture" ? 81 : 80);
@@ -292,16 +298,28 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ======================= відео: один потік з камери — усім =======================
+// Відео: з камери тягнемо ОДИН потік і роздаємо його всім, хто дивиться через gateway.
+// Камера віддає відео лише одному глядачу. Якщо його вже дивиться хтось у локальній мережі,
+// камера відповідає 409 — тоді й ми відповідаємо 409, а сторінка показує «дивиться інший глядач»
+// і кнопку, що забирає відео (/stream?take=1 → камері ?take=1).
 const video = (() => {
   const BOUNDARY = "frame";
-  const clients = new Set();
-  let upstream = null, idleTimer = null, retryTimer = null, buf = Buffer.alloc(0);
+  const clients = new Set();        // відповіді, які вже отримують кадри
+  const waiting = new Set();        // чекають, поки камера відповість (200 або 409)
+  let upstream = null, live = false, idleTimer = null, retryTimer = null, buf = Buffer.alloc(0);
+  let busyAt = 0;                   // коли камера востаннє сказала «зайнято»
+  const BUSY_MS = 3000;
+  const head200 = { ...SEC_HEADERS, "Content-Type": `multipart/x-mixed-replace;boundary=${BOUNDARY}` };
 
-  function connect() {
-    if (upstream || !clients.size) return;
-    buf = Buffer.alloc(0);
-    const req = http.get({ host: CAMERA, port: 81, path: "/stream", timeout: 8000 }, res => {
+  function connect(take = false) {
+    if (upstream || !(clients.size + waiting.size)) return;
+    buf = Buffer.alloc(0); live = false;
+    const req = http.get({ host: CAMERA, port: 81, path: "/stream" + (take ? "?take=1" : ""), timeout: 8000 }, res => {
+      if (res.statusCode === 409) { res.resume(); return busy(); }
       if (res.statusCode !== 200) { res.resume(); return retry(); }
+      live = true; busyAt = 0;
+      for (const w of waiting) { w.writeHead(200, head200); clients.add(w); }
+      waiting.clear();
       res.on("data", onData);
       res.on("end", retry);
       res.on("error", retry);
@@ -310,10 +328,19 @@ const video = (() => {
     req.on("error", retry);
     upstream = req;
   }
+  function drop() { if (upstream) { upstream.destroy(); upstream = null; } live = false; }
   function retry() {
-    if (upstream) { upstream.destroy(); upstream = null; }
+    drop();
     clearTimeout(retryTimer);
-    if (clients.size) retryTimer = setTimeout(connect, 1500);
+    if (clients.size + waiting.size) retryTimer = setTimeout(connect, 1500);
+  }
+  // Камера зайнята іншим глядачем: усім нашим — 409 (сторінки самі перепитають за кілька секунд)
+  function busy() {
+    drop(); busyAt = Date.now();
+    for (const w of waiting) send(w, 409, "text/plain", "busy");
+    waiting.clear();
+    for (const c of clients) c.end();
+    clients.clear();
   }
   // Розбір: "\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: N\r\n\r\n<N байтів JPEG>"
   function onData(chunk) {
@@ -338,15 +365,18 @@ const video = (() => {
       res.write(head); res.write(Buffer.from(jpeg)); res.write("\r\n");
     }
   }
-  function add(req, res, user) {
-    res.writeHead(200, { ...SEC_HEADERS, "Content-Type": `multipart/x-mixed-replace;boundary=${BOUNDARY}` });
-    clients.add(res);
+  function add(req, res, user, take) {
+    if (!take && !live && Date.now() - busyAt < BUSY_MS) return send(res, 409, "text/plain", "busy");
     clearTimeout(idleTimer);
-    connect();
     req.on("close", () => {
-      clients.delete(res);
-      if (!clients.size) idleTimer = setTimeout(() => { if (!clients.size) retry(); }, 5000);
+      clients.delete(res); waiting.delete(res);
+      if (!(clients.size + waiting.size)) idleTimer = setTimeout(() => { if (!(clients.size + waiting.size)) retry(); }, 5000);
     });
+    if (live) { res.writeHead(200, head200); clients.add(res); return; }
+    waiting.add(res);
+    if (take && upstream) drop();                                 // ще чекаємо відповіді без take — перепитаємо з take
+    clearTimeout(retryTimer);
+    connect(take);
   }
   return { add, count: () => clients.size };
 })();
