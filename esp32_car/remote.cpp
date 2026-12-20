@@ -5,6 +5,7 @@
 #include "music.h"
 #include "speech.h"
 #include "synth.h"
+#include "pcm_out.h"
 #include "gamepad.h"
 #include "safety.h"
 #include <esp_app_desc.h>
@@ -23,7 +24,16 @@ void remoteCommand(const char *cmd) {
     case 'M': {                                   // "M" далі, "M p" назад, "M n" трек n, "M s" пісня
       const char *a = cmd + 1;
       while (*a == ' ') a++;
-      if (*a == 's') synthToggle();               // "M s" — багатоголоса пісня: грати / зупинити
+      if (*a == 's') {                            // "M s" — пісня: грати/зупинити; "+ [n]" грати (пісню n), "-" стоп,
+        const char *b = a + 1;                    //  ">" наступна, "<" попередня
+        while (*b == ' ') b++;
+        if (*b == '+') { b++; while (*b == ' ') b++; synthPlay(*b ? atoi(b) : -1); }
+        else if (*b == '-') synthStop();
+        else if (*b == '>') synthNext();
+        else if (*b == '<') synthPrev();
+        else synthToggle();
+      }
+      else if (*a == 'm') synthMute(atoi(a + 1));   // "M m маска" — вимкнути канали пісні
       else if (!*a) musicPlayOrNext();
       else if (*a == 'p') musicPrev();
       else musicPlay(atoi(a));
@@ -57,6 +67,10 @@ void remoteFastJson(JsonBuf &j) {
   int tr = telemetry.musicTrack;
   j.add(",\"music\":{\"track\":%d,\"name\":\"%s\",\"n\":%d,\"horn\":%u}", tr, tr >= 0 ? musicTrackName(tr) : "",
         musicTrackCount(), telemetry.horn);
+  int sg = synthSong();
+  j.add(",\"song\":{\"on\":%d,\"i\":%d,\"n\":%d,\"pos\":%lu,\"len\":%lu,\"mute\":%u,\"why\":%u,\"name\":\"%s\"}",
+        synthPlaying(), sg, synthSongCount(), (unsigned long)synthPosMs(), (unsigned long)synthLenMs(sg),
+        synthMuted(), synthStopReason(), synthTitle(sg));
   SafetyState s = safetyState();
   // датчики — лише ввімкнені (лінія — для віртуальної стіни, ультразвук — для гальма)
   if (s.wall) j.add(",\"line\":[%u,%u,%u]", telemetry.line[0], telemetry.line[1], telemetry.line[2]);
@@ -89,6 +103,9 @@ void remoteSystemJson(JsonBuf &j) {
   if (!fw[0]) esp_app_get_elf_sha256(fw, sizeof(fw));     // відбиток прошивки: змінюється з кожною збіркою
   const esp_partition_t *run = esp_ota_get_running_partition();   // слот, з якого запущена (app0/app1) 
   j.add("\"up\":%lu,\"fw\":\"%s\",\"slot\":\"%s\"", (unsigned long)millis(), fw, run ? run->label : "?");
+  j.add(",\"songs\":[");
+  for (int i = 0; i < synthSongCount(); i++) j.add("%s\"%s\"", i ? "," : "", synthTitle(i));
+  j.add("]");
   const SpeechVoice &sv = speechVoice();
   j.add(",\"voice\":[%u,%u,%u,%u,%u]", sv.speed, sv.pitch, sv.throat, sv.mouth, sv.gain);
   j.add(",\"rst\":%d", (int)esp_reset_reason());   // чому перезапускалась (esp_reset_reason_t): 9 — просіло живлення

@@ -34,10 +34,18 @@ bool pcmOpen() {
   return false;
 }
 
-void pcmWrite(const int16_t *buf, size_t n) {
-  if (!s_tx || !n) return;
-  size_t done = 0;
-  i2s_channel_write(s_tx, buf, n * sizeof(int16_t), &done, portMAX_DELAY);
+bool pcmWrite(const int16_t *buf, size_t n) {
+  if (!s_tx || !n) return false;
+  // Дописуємо до кінця, але не довше ~2 с: якщо I2S не тактується, звук не має зависнути назавжди
+  const uint8_t *p = (const uint8_t *)buf;
+  size_t left = n * sizeof(int16_t);
+  for (int tries = 0; left && tries < 10; tries++) {
+    size_t done = 0;
+    esp_err_t e = i2s_channel_write(s_tx, p, left, &done, pdMS_TO_TICKS(200));
+    p += done; left -= done;
+    if (e != ESP_OK && e != ESP_ERR_TIMEOUT) break;
+  }
+  return left == 0;
 }
 
 void pcmClose() {

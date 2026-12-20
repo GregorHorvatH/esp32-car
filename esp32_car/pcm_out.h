@@ -7,6 +7,9 @@
 static constexpr uint32_t PCM_RATE = 22050;   // семплів за секунду
 
 void pcmBegin(uint8_t pin);
+// Стеля сигналу (частка повної шкали): біля повної шкали модулятор PDM перевантажується і шумить.
+// Перевірено на слух: сильніший сигнал у модуляторі чи нижча стеля шуму не зменшують.
+static constexpr float PCM_CEIL = 0.75f;
 bool pcmOpen();                                // зайняти вихід (чекає, поки звільнить інший)
-void pcmWrite(const int16_t *buf, size_t n);   // блокує, доки дані не підуть у DMA
+bool pcmWrite(const int16_t *buf, size_t n);   // блокує, доки дані не підуть у DMA; false — вихід не працює
 void pcmClose();                               // дограти хвіст тиші й віддати пін зумеру

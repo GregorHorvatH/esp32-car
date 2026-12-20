@@ -100,9 +100,18 @@
            background: #05101add; border: 1px solid #ffc14d88; border-radius: 10px; padding: 12px 16px; color: #ffd36b; font-weight: 600; }
   .vbusy[hidden] { display: none; }
   .sayRow { display: flex; gap: 6px; margin-top: 8px; }
+  .h2note { font-size: 12px; font-weight: 400; margin-left: 8px; }
+  .songHead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .songHead button { padding: 6px 12px; }
+  .songBtns { display: inline-flex; gap: 6px; margin-left: auto; }
+  .songList { margin: 6px 0 0; padding-left: 22px; font-size: 13px; color: var(--dim); }
+  .songList li { cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+  .songList li:hover { color: var(--text); }
+  .songList li.on { color: var(--text); background: #ffffff10; }
+  .songMute { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 13px; color: var(--dim); }
+  .songMute label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
   .sayRow input { flex: 1; min-width: 0; }
-  .voiceBox { margin-top: 8px; font-size: 13px; }
-  .voiceBox summary { cursor: pointer; color: var(--dim); }
+  .voiceBox { margin-top: 10px; font-size: 13px; max-width: 560px; }
   .voiceBox .sl { grid-template-columns: 92px 1fr 34px; }
   .voiceHint { font-size: 12px; margin: 4px 0 6px; }
   /* фото: попередній перегляд поверх відео */
@@ -330,34 +339,8 @@
             <button data-hold="S -1">Серво ▼</button>
             <button id="slow">Повільно</button>
             <button data-cmd="M">♪ Грати / далі</button>
-            <button data-cmd="M s" title="Багатоголоса пісня на зумері (4 голоси й ударні). Ще раз — зупинити">♫ Пісня</button>
             <button data-horn class="honk"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.3c0-.9 1.4-.9 1.4 0v.9H11c3.6 0 6.2-2 8.6-4.9.7-.8 2-.4 2 .7v13.9c0 1-1.2 1.5-1.9.7l-3.5-3.8"/><path d="M2.2 8.3v6.4c0 .9 1.4.9 1.4 0v-1.6h1.8c-.7 2.6 1 5 3.6 5h3c1.9 0 3.5-1.4 3.9-3.3"/><rect x="8" y="12.4" width="5.6" height="2.8" rx="1.4"/></svg> Гудок</button>
           </div>
-          <form class="sayRow" id="sayForm" title="Машинка скаже це зумером (синтез SAM, лише англійською)">
-            <input id="sayText" maxlength="100" placeholder="Що сказати (англійською): hello, I am a robot car" autocomplete="off">
-            <button>🗣 Сказати</button>
-          </form>
-          <details class="voiceBox" id="voiceBox">
-            <summary>Голос машинки</summary>
-            <div class="sl"><span>Голос</span>
-              <select id="voicePreset">
-                <option value="">— свій —</option>
-                <option value="72,64,128,128">SAM (звичайний)</option>
-                <option value="72,64,110,160">Ельф (вищий)</option>
-                <option value="92,60,190,190">Робот</option>
-                <option value="82,72,110,105">Застуджений</option>
-                <option value="82,32,145,145">Бабуся (високий)</option>
-                <option value="100,64,150,200">Інопланетянин</option>
-              </select><span></span></div>
-            <div class="sl"><span>Швидкість</span><input type="range" id="vSpeed" min="40" max="160" data-k="0"><b></b></div>
-            <div class="sl"><span>Висота</span><input type="range" id="vPitch" min="20" max="120" data-k="1"><b></b></div>
-            <div class="sl"><span>Горло</span><input type="range" id="vThroat" min="60" max="220" data-k="2"><b></b></div>
-            <div class="sl"><span>Рот</span><input type="range" id="vMouth" min="60" max="220" data-k="3"><b></b></div>
-            <div class="sl"><span>Підсилення</span><input type="range" id="vGain" min="1" max="16" data-k="4"><b></b></div>
-            <div class="dim voiceHint">Швидкість: більше — повільніше. Висота: менше — вищий голос (зумер краще відтворює високі).
-              Зміни зберігаються в машинці. «▶ Тест» каже фразу з поля вище.</div>
-            <button type="button" id="voiceTest">▶ Тест</button>
-          </details>
         </div>
       </div>
 
@@ -386,6 +369,58 @@
           <div class="btns" style="margin-top:8px"><button id="imgReset">↺ Скинути</button></div>
         </div>
       </aside>
+    </div>
+  </section>
+
+  <section class="card wide carOnly" id="songCard">
+    <h2>Пісні <span class="dim h2note">багатоголосся на зумері: 4 голоси й ударні</span></h2>
+      <div class="songHead">
+        <b>♫ <span id="songName">Пісня</span></b>
+        <span class="dim" id="songPos">—</span>
+        <span class="songBtns">
+          <button type="button" id="songPrev" title="Попередня пісня">⏮</button>
+          <button type="button" id="songPlay" title="Плейліст на зумері: 4 голоси й ударні; пісні йдуть одна за одною">▶ Грати</button>
+          <button type="button" id="songStop">■ Стоп</button>
+          <button type="button" id="songNext" title="Наступна пісня">⏭</button>
+        </span>
+      </div>
+      <ol class="songList" id="songList"></ol>
+      <div class="songMute" id="songMute" title="Зняти позначку — канал замовкає (діє одразу, під час гри)">
+        <span>Канали:</span>
+        <label><input type="checkbox" data-bit="0" checked> мелодія</label>
+        <label><input type="checkbox" data-bit="1" checked> бас</label>
+        <label><input type="checkbox" data-bit="2" checked> акомп. 1</label>
+        <label><input type="checkbox" data-bit="3" checked> акомп. 2</label>
+        <label><input type="checkbox" data-bit="4" checked> бочка</label>
+        <label><input type="checkbox" data-bit="5" checked> шум (барабан, тарілки)</label>
+      </div>
+  </section>
+
+  <section class="card wide carOnly" id="voiceCard">
+    <h2>Голос <span class="dim h2note">синтез мови SAM, лише англійською</span></h2>
+    <form class="sayRow" id="sayForm" title="Машинка скаже це зумером (синтез SAM, лише англійською)">
+      <input id="sayText" maxlength="100" placeholder="Що сказати (англійською): hello, I am a robot car" autocomplete="off">
+      <button>🗣 Сказати</button>
+    </form>
+    <div class="voiceBox" id="voiceBox">
+      <div class="sl"><span>Голос</span>
+        <select id="voicePreset">
+          <option value="">— свій —</option>
+          <option value="72,64,128,128">SAM (звичайний)</option>
+          <option value="72,64,110,160">Ельф (вищий)</option>
+          <option value="92,60,190,190">Робот</option>
+          <option value="82,72,110,105">Застуджений</option>
+          <option value="82,32,145,145">Бабуся (високий)</option>
+          <option value="100,64,150,200">Інопланетянин</option>
+        </select><span></span></div>
+      <div class="sl"><span>Швидкість</span><input type="range" id="vSpeed" min="40" max="160" data-k="0"><b></b></div>
+      <div class="sl"><span>Висота</span><input type="range" id="vPitch" min="20" max="120" data-k="1"><b></b></div>
+      <div class="sl"><span>Горло</span><input type="range" id="vThroat" min="60" max="220" data-k="2"><b></b></div>
+      <div class="sl"><span>Рот</span><input type="range" id="vMouth" min="60" max="220" data-k="3"><b></b></div>
+      <div class="sl"><span>Підсилення</span><input type="range" id="vGain" min="1" max="16" data-k="4"><b></b></div>
+      <div class="dim voiceHint">Швидкість: більше — повільніше. Висота: менше — вищий голос (зумер краще відтворює високі).
+        Зміни зберігаються в машинці. «▶ Тест» каже фразу з поля вгорі.</div>
+      <button type="button" id="voiceTest">▶ Тест</button>
     </div>
   </section>
 
@@ -588,7 +623,7 @@ const RST = { 1: "увімкнули живлення", 2: "вивід EN (кн�
 let camTasks = null, carSys = null;
 function renderSystem(d) {
   if (d.cam.tasks) camTasks = d.cam.tasks;
-  if (d.car && d.car.s) { carSys = d.car.s; voiceSync(d.car.s); }
+  if (d.car && d.car.s) { carSys = d.car.s; voiceSync(d.car.s); songListSync(d.car.s); }
   if (!d.car) carSys = null;
   const sys = dev === "cam" ? { ...d.cam, tasks: camTasks } : carSys;
   const set = (id, v) => $(id).textContent = v;
@@ -655,6 +690,7 @@ function renderCar(f) {
     setStick($("stickR"), p.rx, p.ry);
   }
   renderPlayer(f.music);
+  renderSong(f.song);
   soundUpdate(f.music);
   $("irKey").textContent = f.ir.ago < 0 ? "—" : (IR_KEYS[f.ir.key] || "0x" + f.ir.key.toString(16));
   $("irAgo").textContent = f.ir.ago < 0 ? "—" : f.ir.ago < 1000 ? "щойно" : Math.round(f.ir.ago / 1000) + " с тому";
@@ -770,6 +806,53 @@ $("photoBtn").onclick = async () => {
   } finally { btn.disabled = false; btn.blur(); }
 };
 $("photoClose").onclick = () => { $("photoView").hidden = true; };
+// Багатоголоса пісня (synth.cpp на машинці): "M s +" грати, "M s -" стоп, "M o n" режим виходу,
+// "M m маска" — вимкнені канали (біт: 0 мелодія, 1 бас, 2–3 акомпанемент, 4 бочка, 5 шум)
+let songTouch = 0;
+$("songPlay").onclick = () => send("M s +");
+$("songStop").onclick = () => send("M s -");
+$("songPrev").onclick = () => send("M s <");
+$("songNext").onclick = () => send("M s >");
+// Список пісень приходить із системними даними машинки (раз на секунду)
+let songNames = "", songCur = -1, songOn = false;
+function songListSync(s) {
+  if (!s || !s.songs) return;
+  const key = JSON.stringify(s.songs);
+  if (key === songNames) return;
+  songNames = key;
+  $("songList").innerHTML = "";
+  s.songs.forEach((name, i) => {
+    const li = document.createElement("li");
+    li.textContent = name;
+    li.onclick = () => send("M s + " + i);
+    $("songList").appendChild(li);
+  });
+  songCur = -1;
+}
+document.querySelectorAll("#songMute input").forEach(c => c.onchange = () => {
+  songTouch = Date.now();
+  let mask = 0;
+  document.querySelectorAll("#songMute input").forEach(x => { if (!x.checked) mask |= 1 << +x.dataset.bit; });
+  send("M m " + mask);
+});
+const mmss = ms => { const t = Math.floor(ms / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+function renderSong(g) {
+  if (!g) return;
+  $("songName").textContent = g.name || "Пісня";
+  $("songPos").textContent = g.on ? `${mmss(g.pos)} / ${mmss(g.len)}` : `${mmss(g.len)}`;
+  $("songPlay").classList.toggle("on", !!g.on);
+  if (g.i !== songCur || !!g.on !== songOn) {
+    songCur = g.i; songOn = !!g.on;
+    [...$("songList").children].forEach((li, i) => {
+      li.classList.toggle("on", i === g.i);
+      li.textContent = (i === g.i && g.on ? "♫ " : "") + JSON.parse(songNames || "[]")[i];
+    });
+  }
+  $("songPlay").textContent = g.on ? "♫ Грає" : "▶ Грати";
+  if (Date.now() - songTouch < 2500) return;           // щойно змінили — чекаємо, поки машинка підтвердить
+  document.querySelectorAll("#songMute input").forEach(x => { x.checked = !(g.mute & (1 << +x.dataset.bit)); });
+}
+
 // Голос машинки: "TV швидкість висота горло рот підсилення"; машинка зберігає й повертає в car.s.voice
 const VOICE_IDS = ["vSpeed", "vPitch", "vThroat", "vMouth", "vGain"];
 let voiceTouch = 0, voiceTimer = null;
@@ -1025,7 +1108,9 @@ const hudDirs = [...document.querySelectorAll("#hudDirs i")];
 // приходять у метриках, ноти — melodies.json (генерується з esp32_car/melodies.h). Таймінг нот —
 // як у musicTask (esp32_car/music.cpp). Мелодію, що вже грала до відкриття сторінки, не підхоплюємо:
 // невідомо, на якій вона ноті. Браузер дозволяє звук лише після натискання — звідси кнопка.
-const snd = { on: localStorage.getItem("sound") === "1", ctx: null, mel: null, track: undefined, play: null, horn: null };
+// Звук у браузері ввімкнений за замовчуванням (вимкнути — кнопка «Звук», вибір запам'ятовується);
+// браузер однаково дасть йому заграти лише після першого дотику чи клавіші
+const snd = { on: localStorage.getItem("sound") !== "0", ctx: null, mel: null, track: undefined, play: null, horn: null };
 const SND_VOL = 0.06;
 fetch("melodies.json").then(r => r.json()).then(j => snd.mel = j).catch(() => {});
 function sndCtx() {

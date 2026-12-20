@@ -19,7 +19,7 @@
   - плеєр мелодій із плейлистом, гудок;
   - кнопка «🔊 Звук»: браузер грає ті самі мелодії й гудок, що й машинка (ноти — `esp32_camera/data/melodies.json`, генерується з `esp32_car/melodies.h` скриптом `tools/gen_melodies.py` під час `tools/upload_fs.sh camera`);
   - поле «🗣 Сказати»: машинка вимовляє англійську фразу зумером (синтез SAM; код — `esp32_car/src/sam` з [ESP8266SAM](https://github.com/earlephilhower/ESP8266SAM), ліцензія GPLv3; гучність — `SPEECH_VOLUME` у `esp32_car/config.h`);
-  - кнопка «♫ Пісня»: багатоголоса пісня на зумері (4 голоси й ударні, `esp32_car/synth.cpp`); ноти — `esp32_car/song_data.h`, що генерується з MIDI: `python3 tools/gen_song.py "файл.mid" "Назва"`;
+  - блок «♫ Пісня»: плейліст багатоголосих пісень на зумері (4 голоси й ударні, `esp32_car/synth.cpp`), канали можна вимикати; пісні — `tools/songs.json` (MIDI, назва, які канали в які голоси), дані — `esp32_car/song_data.h`: `python3 tools/gen_song.py` (канали файлу: `python3 tools/gen_song.py "файл.mid" --channels`);
   - метрики обох плат: пам'ять, CPU, задачі.
 - **Контролер PS3:** рух, серво, підсвітка, пресети камери, музика, гудок (див. `esp32_car/gamepad.h`).
 - **ІЧ-пульт:** рух, серво, музика (див. `esp32_car/esp32_car.ino`).

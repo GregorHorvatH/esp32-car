@@ -1,0 +1,47 @@
+[
+  {
+    "file": "~/Desktop/midi/Movie_Themes_-_Addams_Family.mid",
+    "title": "The Addams Family",
+    "voices": "0:0:top,1:24:bottom,2:24:bottom,0:0:bottom"
+  },
+  {
+    "file": "~/Desktop/midi/Movie_Themes_-_Beverly_Hills_Cop_-_Axel's_Theme_by_Harold_Faltermeyer.mid",
+    "title": "Axel F (Beverly Hills Cop)",
+    "voices": "0:0:top,8:24:bottom,4:0:top,5:0:top"
+  },
+  {
+    "file": "~/Desktop/midi/ac_dc-thunderstruck.mid",
+    "title": "AC/DC — Thunderstruck",
+    "voices": "0:0:top,1:24:bottom,2:12:top,2:12:bottom"
+  },
+  {
+    "file": "~/Desktop/midi/Pirates of the Caribbean - He's a Pirate (1).mid",
+    "title": "Pirates of the Caribbean — He's a Pirate",
+    "voices": "0:0:top,1:24:bottom,2:0:top,1:12:top"
+  },
+  {
+    "file": "~/Desktop/midi/Tiesto - Adagio For Strings.mid",
+    "title": "Tiësto — Adagio for Strings",
+    "voices": "0:0:top,0:12:bottom,1:0:top,15:0:top"
+  },
+  {
+    "file": "~/Desktop/midi/Tiesto - Elements Of Life.mid",
+    "title": "Tiësto — Elements of Life",
+    "voices": "2:0:top,0:24:bottom,1:0:top,1:12:bottom"
+  },
+  {
+    "file": "~/Desktop/midi/system_of_a_down-aerials.mid",
+    "title": "System of a Down — Aerials",
+    "voices": "8:0:top,6:24:bottom,2:12:top,4/13:12:top"
+  },
+  {
+    "file": "~/Desktop/midi/Mortal Kombat - Theme.mid",
+    "title": "Mortal Kombat — Theme",
+    "voices": "0:0:top,0:12:bottom,15:0:top,15:0:top"
+  },
+  {
+    "file": "~/Desktop/midi/sandstorm.mid",
+    "title": "Darude — Sandstorm",
+    "voices": "2:0:top,3:12:bottom,1:0:top,4:36:bottom"
+  }
+]
