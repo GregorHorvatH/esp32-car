@@ -19,7 +19,13 @@ void remoteCommand(const char *cmd) {
         driveCommand(mixDrive(constrain(y, -255, 255), constrain(x, -255, 255), constrain(r, -255, 255)));
       break;
     }
-    case 'S': servoNudge(atoi(cmd + 1) > 0 ? +1 : -1); break;
+    case 'S': {                                   // "S 1" / "S -1" — крок вгору/вниз, "S =кут" — плавно на кут 0..180
+      const char *a = cmd + 1;
+      while (*a == ' ') a++;
+      if (*a == '=') servoGoto(atoi(a + 1));
+      else servoNudge(atoi(a) > 0 ? +1 : -1);
+      break;
+    }
     case 'C': servoCenter(); break;
     case 'M': {                                   // "M" далі, "M p" назад, "M n" трек n, "M s" пісня
       const char *a = cmd + 1;

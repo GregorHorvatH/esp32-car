@@ -39,6 +39,7 @@ QueueHandle_t driveQueue;   // пульт / геймпад -> motorTask
 volatile int servoDir = 0;               // -1, 0, +1
 volatile TickType_t servoLastCmd = 0;
 volatile bool servoCenterReq = false;
+volatile int servoGotoReq = -1;           // кут, куди плавно поїхати (-1 — немає запиту)
 
 // ---------- Спільні команди (controls.h) ----------
 static volatile bool motorsLocked = false;
@@ -59,6 +60,10 @@ void servoNudge(int dir) {
 
 void servoCenter() {
   servoCenterReq = true;
+}
+
+void servoGoto(int angle) {
+  servoGotoReq = constrain(angle, 0, 180);
 }
 
 // ---------- Задача: клавіші ІЧ-пульта ----------
@@ -138,6 +143,7 @@ void servoTask(void *) {
     vTaskDelayUntil(&last, period);
     if (xTaskGetTickCount() - servoLastCmd > timeout) servoDir = 0;
     if (servoCenterReq) { servoCenterReq = false; target = SERVO_CENTER; }
+    if (servoGotoReq >= 0) { target = servoGotoReq; servoGotoReq = -1; servoDir = 0; }
     int step = servoDir;
     if (step != 0) target = -1;               // рух вгору/вниз скасовує центрування
     else if (target >= 0) step = (target > angle) - (target < angle);

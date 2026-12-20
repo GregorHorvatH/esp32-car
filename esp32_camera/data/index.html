@@ -99,6 +99,7 @@
   .vbusy { position: absolute; left: 50%; top: 45%; translate: -50% -50%; z-index: 2; text-align: center; max-width: min(90%, 360px);
            background: #05101add; border: 1px solid #ffc14d88; border-radius: 10px; padding: 12px 16px; color: #ffd36b; font-weight: 600; }
   .vbusy[hidden] { display: none; }
+  #hudPad[hidden], .hud .box.tr[hidden] { display: none; }
   .sayRow { display: flex; gap: 6px; margin-top: 8px; }
   .h2note { font-size: 12px; font-weight: 400; margin-left: 8px; }
   .songHead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -197,8 +198,15 @@
   @keyframes blink { 50% { opacity: .35; } }
   .hud .cross { position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; translate: -50% -50%; opacity: .5; }
   .hud .pitch { position: absolute; right: 10px; top: 50%; translate: 0 -50%; height: 46%; width: 34px; transform-origin: right center; }
-  .hud .pitch .scale { position: absolute; right: 0; top: 0; bottom: 0; width: 10px;
-         background: repeating-linear-gradient(to bottom, #bfefff99 0 1px, transparent 1px 12.5%); border-right: 2px solid #bfefff99; }
+  .hud .pitch .scale { position: absolute; right: 0; top: 0; bottom: 0; width: 10px; border-right: 2px solid #bfefff99; }
+  /* Поділки шкали серво: натиснути — серво плавно їде на цей кут. Невидима зона натискання ширша за лінію.
+     Довжина лінії однакова (10px) і при наведенні — довша перекривала б підпис кута */
+  .hud .pitch .tick { position: absolute; right: 0; width: 38px; height: 12.5%; translate: 0 -50%; pointer-events: auto; cursor: pointer; }
+  .hud .pitch .tick::after { content: ""; position: absolute; right: 0; top: 50%; translate: 0 -50%; width: 10px; height: 1px;
+         border-radius: 1px; background: #bfefff99; transition: width .12s, height .12s, background .12s, box-shadow .12s; }
+  .hud .pitch .tick.zero::after { width: 10px; height: 3px; background: #ffd36b; box-shadow: 0 0 4px #ffd36b99; }   /* 0° — центр */
+  .hud .pitch .tick:hover::after { height: 3px; background: #fff; box-shadow: 0 0 6px #ffffffcc; }
+  .hud .pitch .tick.zero:hover::after { height: 4px; background: #ffe9a8; box-shadow: 0 0 8px #ffd36b; }
   .hud .pitch .mark { position: absolute; right: 12px; translate: 0 -50%; color: #ffd36b; transition: top .2s; white-space: nowrap; }
   /* мотори — чотири «колеса» навколо лівого стіка (вигляд згори: стік — корпус) */
   .jl { position: relative; }
@@ -301,8 +309,8 @@
                 <path d="M48 22h11c20 0 33 12 33 28s-13 28-33 28H48c-3 0-4-2-5-5q-2-11-2-23t2-23c1-3 2-5 5-5zm3.5 5.5q-2.5 8-2.5 22.5t2.5 22.5H59c16 0 27-9 27-22.5S75 27.5 59 27.5z"/>
               </g></svg>
             </button>
-            <div class="box tr"><div id="hudPad">—</div><div class="dim" id="hudMusic"></div><div id="hudSens"></div></div>
-            <div class="pitch"><div class="scale"></div><div class="mark" id="hudPitch" style="top:50%">◀ 90°</div></div>
+            <div class="box tr" hidden><div id="hudPad" hidden></div><div class="dim" id="hudMusic"></div><div id="hudSens"></div></div>
+            <div class="pitch"><div class="scale" id="hudScale"></div><div class="mark" id="hudPitch" style="top:50%">◀ 0°</div></div>
             <div class="box br">
               <div class="dirs" id="hudDirs" title="напрямок руху">
                 <i data-d="rl">↺</i><b></b><i data-d="7">↖</i><i data-d="0">↑</i><i data-d="1">↗</i><b></b><i data-d="6">←</i><i data-d="2">→</i><b></b><i data-d="5">↙</i><i data-d="4">↓</i><i data-d="3">↘</i><b></b><i data-d="rr">↻</i>
@@ -442,8 +450,8 @@
       <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#2a2f3a" stroke-width="12" stroke-linecap="round"/>
       <line id="needle" x1="100" y1="100" x2="100" y2="30" stroke="#4f9dff" stroke-width="4" stroke-linecap="round"/>
       <circle cx="100" cy="100" r="6" fill="#4f9dff"/>
-      <text x="14" y="114" fill="#8b93a5" font-size="10">0°</text>
-      <text x="172" y="114" fill="#8b93a5" font-size="10">180°</text>
+      <text x="8" y="114" fill="#8b93a5" font-size="10">−90°</text>
+      <text x="168" y="114" fill="#8b93a5" font-size="10">+90°</text>
     </svg>
     <div class="row">Кут <b id="servo">—</b></div>
   </section>
@@ -679,7 +687,7 @@ function renderCar(f) {
   const a = (180 - f.servo) * Math.PI / 180;
   $("needle").setAttribute("x2", 100 + 70 * Math.cos(a));
   $("needle").setAttribute("y2", 100 - 70 * Math.sin(a));
-  $("servo").textContent = f.servo + "°";
+  $("servo").textContent = servoDeg(f.servo);
 
   const p = f.ps3;
   $("ps3Card").hidden = !p;
@@ -1190,6 +1198,19 @@ function soundUpdate(m) {
   }
 }
 
+// Серво: машинка дає кут 0..180 (90 — центр, більше — вище); показуємо відхилення від центру:
+// 0° — центр, вгору до +90°, вниз до −90°
+function servoDeg(a) { const d = a - 90; return (d < 0 ? "−" + -d : d > 0 ? "+" + d : "0") + "°"; }
+// Шкала серво в HUD: 9 поділок через 22,5° (зверху +90°, знизу −90°); натиснути — "S =кут"
+for (let i = 0; i <= 8; i++) {
+  const off = 90 - i * 22.5, ang = 90 + Math.sign(off) * Math.round(Math.abs(off));   // ±68, ±45, ±23 — симетрично
+  const t = document.createElement("div");
+  t.className = "tick" + (i === 4 ? " zero" : "");
+  t.style.top = i * 12.5 + "%";
+  t.title = "Серво на " + servoDeg(ang);
+  t.onclick = e => { e.stopPropagation(); send("S =" + ang); };
+  $("hudScale").appendChild(t);
+}
 const PS3_BAT = { 1: "▯▯▯▯", 2: "▮▯▯▯", 3: "▮▮▯▯", 4: "▮▮▮▯", 5: "▮▮▮▮", 0xEE: "⚡" };
 function renderHud(d) {
   if (!hudOn) return;
@@ -1206,7 +1227,8 @@ function renderHud(d) {
   if (!f) return;
 
   const p = f.ps3;
-  $("hudPad").innerHTML = !p ? "" : p.on ? `🎮 <span class="okc">PS3</span> ${PS3_BAT[p.bat] || ""}` : `🎮 <span class="dim">PS3 —</span>`;
+  $("hudPad").hidden = !(p && p.on);                 // контролер не підключений — не показуємо
+  if (p && p.on) $("hudPad").innerHTML = `🎮 <span class="okc">PS3</span> ${PS3_BAT[p.bat] || ""}`;
   $("hudMusic").textContent = f.music.track >= 0 ? `♪ ${f.music.name}` : "";
   {                                                   // вимкнені датчики в HUD не показуємо
     const us = f.us ? `${(f.us / 10).toFixed(0)} см` : "—";
@@ -1217,9 +1239,11 @@ function renderHud(d) {
                (sf.bp >= 100 ? ` <span class="badc">🛑</span>` : sf.bp ? ` <span class="warnc">🛑</span>` : "");
     $("hudSens").innerHTML = (f.us !== undefined ? `📏 <span class="${uc}">${us}</span> ` : "") + sq + sb;
   }
+  // кут порожній (немає PS3, мелодії й датчиків) — не показуємо й саму рамку
+  document.querySelector(".hud .box.tr").hidden = $("hudPad").hidden && !$("hudMusic").textContent && !$("hudSens").innerHTML;
 
   $("hudPitch").style.top = (100 - f.servo / 180 * 100) + "%";
-  $("hudPitch").textContent = `◀ ${f.servo}°`;
+  $("hudPitch").textContent = `◀ ${servoDeg(f.servo)}`;
 
   const m = f.motor;
   document.querySelectorAll("#hudWheels g").forEach(g => {

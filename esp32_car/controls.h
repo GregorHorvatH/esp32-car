@@ -13,3 +13,4 @@ void motorsLock(bool locked);
 // Серво: dir = +1 / -1, рух триває, доки команди надходять
 void servoNudge(int dir);
 void servoCenter();
+void servoGoto(int angle);   // плавно поїхати на кут 0..180 (90 — центр)

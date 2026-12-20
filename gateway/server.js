@@ -12,8 +12,8 @@
 //   * прошивка машинки й інші службові адреси звідси недоступні (лише вдома, напряму)
 //
 // Користувачі:
-//   node server.js adduser <ім'я>   — створити й показати згенерований пароль
-//   node server.js passwd <ім'я>    — новий пароль
+//   node server.js adduser <ім'я>   — створити; пароль питає (приховано, двічі), Enter — згенерувати
+//   node server.js passwd <ім'я>    — новий пароль (так само)
 //   node server.js deluser <ім'я>
 //   node server.js users
 //
@@ -63,7 +63,69 @@ function genPassword() {                       // 4 групи по 4 симво
   return s;
 }
 
-function cli(args) {
+const PW_MIN = 8;
+
+// Прочитати пароль з термінала, не показуючи його (зірочки замість символів)
+let pipeBuf = "";                              // залишок уведення, коли пароль подають через pipe
+function askHidden(prompt) {
+  return new Promise((resolve, reject) => {
+    const inp = process.stdin;
+    process.stdout.write(prompt);
+    if (!inp.isTTY) {                            // не термінал (напр. передали через pipe) — по рядку
+      const take = () => {
+        const i = pipeBuf.indexOf("\n");
+        if (i < 0) return false;
+        const line = pipeBuf.slice(0, i).replace(/\r$/, "");
+        pipeBuf = pipeBuf.slice(i + 1);
+        process.stdout.write("\n");
+        resolve(line);
+        return true;
+      };
+      if (take()) return;
+      inp.setEncoding("utf8");
+      const onData = d => { pipeBuf += d; if (take()) { inp.off("data", onData); inp.pause(); } };
+      const onEnd = () => { inp.off("data", onData); pipeBuf += "\n"; take(); };
+      inp.on("data", onData);
+      inp.once("end", onEnd);
+      inp.resume();
+      return;
+    }
+    let pw = "";
+    inp.setRawMode(true);
+    inp.setEncoding("utf8");
+    const onData = d => {
+      for (const ch of d) {
+        if (ch === "\r" || ch === "\n") {
+          inp.setRawMode(false); inp.off("data", onData); inp.pause();
+          process.stdout.write("\n");
+          return resolve(pw);
+        }
+        if (ch === "\u0003") { inp.setRawMode(false); process.stdout.write("\n"); return reject(new Error("скасовано")); }   // Ctrl+C
+        if (ch === "\u007f" || ch === "\b") { if (pw) { pw = [...pw].slice(0, -1).join(""); process.stdout.write("\b \b"); } continue; }
+        if (ch < " ") continue;
+        pw += ch;
+        process.stdout.write("*");
+      }
+    };
+    inp.on("data", onData);
+    inp.resume();
+  });
+}
+
+// Пароль для adduser/passwd: свій (двічі) або порожній — згенерувати
+async function choosePassword() {
+  for (;;) {
+    const a = await askHidden(`Пароль (мінімум ${PW_MIN} символів; Enter — згенерувати): `);
+    if (!a) return { pw: genPassword(), generated: true };
+    if ([...a].length < PW_MIN) { console.error(`Закороткий: потрібно хоча б ${PW_MIN} символів`); continue; }
+    if (a.trim() !== a) { console.error("Пароль не може починатися чи закінчуватися пробілом"); continue; }
+    const b = await askHidden("Ще раз: ");
+    if (a !== b) { console.error("Паролі не збігаються, спробуйте ще раз"); continue; }
+    return { pw: a, generated: false };
+  }
+}
+
+async function cli(args) {
   const [cmd, name] = args;
   const users = loadJson(USERS_FILE, {});
   const need = () => { if (!name || !/^[\p{L}\p{N}_.-]{1,32}$/u.test(name)) { console.error("Ім'я: 1–32 літери/цифри"); process.exit(1); } };
@@ -71,14 +133,17 @@ function cli(args) {
     need();
     if (cmd === "adduser" && users[name]) { console.error(`${name} вже є (новий пароль: passwd ${name})`); process.exit(1); }
     if (cmd === "passwd" && !users[name]) { console.error(`${name} немає`); process.exit(1); }
-    const pw = genPassword();
+    let pw, generated;
+    try { ({ pw, generated } = await choosePassword()); }
+    catch { console.error("Скасовано, нічого не змінено"); process.exit(1); }
     users[name] = hashPassword(pw);
     saveJson(USERS_FILE, users);
     // сесії цього користувача більше не дійсні
     const ses = loadJson(SESSIONS_FILE, {});
     for (const [t, s] of Object.entries(ses)) if (s.u === name) delete ses[t];
     saveJson(SESSIONS_FILE, ses);
-    console.log(`Логін: ${name}\nПароль: ${pw}\n(пароль ніде не зберігається — передайте його зараз)`);
+    if (generated) console.log(`Логін: ${name}\nПароль: ${pw}\n(пароль ніде не зберігається — передайте його зараз)`);
+    else console.log(`Готово: ${name}, пароль збережено (лише як хеш)${cmd === "passwd" ? "; старі входи скинуто" : ""}`);
   } else if (cmd === "deluser") {
     need();
     delete users[name];
@@ -94,7 +159,7 @@ function cli(args) {
   }
   process.exit(0);
 }
-if (process.argv[2]) cli(process.argv.slice(2));
+if (process.argv[2]) { cli(process.argv.slice(2)); return; }
 
 let users = loadJson(USERS_FILE, {});
 fs.watchFile(USERS_FILE, { interval: 2000 }, () => { users = loadJson(USERS_FILE, {}); });
