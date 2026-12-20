@@ -280,8 +280,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, r.status, "application/json", r.body, { ...extra, "Cache-Control": "max-age=3600" });
     }
     if (p === "/photo") {                       // фото у великій роздільності (камера, порт 81)
-      const fs = String(+url.searchParams.get("fs") || 14);
-      const r = await cameraGet("/photo?fs=" + fs, 81, 30000);
+      const fs = +url.searchParams.get("fs") || 14, q = +url.searchParams.get("q") || 0;
+      const r = await cameraGet(`/photo?fs=${fs}` + (q ? `&q=${q}` : ""), 81, 30000);
       const extra = r.headers["x-photo"] ? { "X-Photo": r.headers["x-photo"], "Cache-Control": "no-store" } : {};
       return send(res, r.status, r.headers["content-type"] || "application/octet-stream", r.body, extra);
     }

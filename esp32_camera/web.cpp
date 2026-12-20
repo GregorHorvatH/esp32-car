@@ -293,7 +293,8 @@ static esp_err_t captureHandler(httpd_req_t *req) {
 // Фото у великій роздільності: http://<адреса>:81/photo?fs=14&q=12  (fs — framesize_t, 14 = 1280x1024)
 // Буфер кадру тут той самий, що й для відео (~30 КБ, див. config.h): сенсор на мить перемикається
 // у велику роздільність, а стиснений JPEG має вміститися в буфер. Не вмістився (драйвер такий кадр
-// пропускає) — стискаємо сильніше і пробуємо ще. Відео на цей час стоїть (~0,5 с), глядачі не відключаються.
+// пропускає) — стискаємо до 50, а далі знімаємо меншу роздільність (у світлій деталізованій сцені
+// 1280x1024 не влазить ні за якого стиснення). Відео на цей час стоїть (~0,5 с; з відступами — до ~10 с).
 // Межа — 1280x1024: на 1600x1200 і більше сенсор не віддає кадрів навіть зі стисненням 40–50
 // (тобто справа не в буфері). Більший буфер на час фото теж не виходить: вільно ~92 КБ, але
 // одним шматком лише ~51 КБ, а драйверу під VGA треба 61 КБ суцільно.
@@ -327,17 +328,28 @@ static esp_err_t photoHandler(httpd_req_t *req) {
   const int oldQ = sn->status.quality;
   sn->set_quality(sn, qual);
   sn->set_framesize(sn, (framesize_t)fs);
+  // Кадр, що не влазить у буфер, драйвер пропускає, і esp_camera_fb_get() повертає nullptr через 4 с.
+  // Стиснення зменшує кадр мало (1280x720: якість 20 — 27 КБ, 50 — 22 КБ), тому драбина коротка:
+  // не вліз — одразу стиснення 50; знову ні — менша роздільність. Ти отримуєш найбільше, що влазить.
+  static const framesize_t LADDER[] = { FRAMESIZE_SXGA, FRAMESIZE_HD, FRAMESIZE_XGA, FRAMESIZE_SVGA, FRAMESIZE_VGA };
   camera_fb_t *fb = nullptr;
-  for (int skip = 0; skip < 2; skip++)            // кадр зі старого режиму і перехідний — викидаємо
-    if (camera_fb_t *d = esp_camera_fb_get()) esp_camera_fb_return(d);
-  for (int tries = 0; tries < 4; tries++) {
-    fb = esp_camera_fb_get();
-    if (fb && fb->len > 2 && fb->buf[0] == 0xFF && fb->buf[1] == 0xD8 &&
-        fb->buf[fb->len - 2] == 0xFF && fb->buf[fb->len - 1] == 0xD9) break;   // цілий JPEG
-    if (fb) { esp_camera_fb_return(fb); fb = nullptr; }
-    if (qual >= 50) break;
-    qual = min(qual + 6, 50);                     // не вмістився — стискаємо сильніше
+  int skip = 2;                                   // після зміни роздільності: кадр зі старого режиму й перехідний
+  for (int i = 0; i < 10; i++) {
+    camera_fb_t *f = esp_camera_fb_get();
+    bool whole = f && f->len > 2 && f->buf[0] == 0xFF && f->buf[1] == 0xD8 &&
+                 f->buf[f->len - 2] == 0xFF && f->buf[f->len - 1] == 0xD9;
+    if (whole && skip == 0) { fb = f; break; }
+    if (f) esp_camera_fb_return(f);
+    if (whole) { skip--; continue; }
+    // не вліз (або битий кадр)
+    if (qual < 50) { qual = 50; sn->set_quality(sn, qual); skip = 1; continue; }
+    int k = 0;
+    while (k < 4 && LADDER[k] >= fs) k++;         // наступна менша роздільність
+    if (fs <= FRAMESIZE_VGA || k >= 5) break;
+    fs = LADDER[k]; qual = 20;
     sn->set_quality(sn, qual);
+    sn->set_framesize(sn, (framesize_t)fs);
+    skip = 2;
   }
   uint32_t ms = millis() - t0;
 

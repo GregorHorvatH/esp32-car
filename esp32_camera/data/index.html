@@ -105,6 +105,8 @@
   .photoView { position: absolute; inset: 0; z-index: 5; background: #000d; display: flex; flex-direction: column; }
   .photoView[hidden] { display: none; }
   .photoView img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+  .photoView img[hidden] { display: block; visibility: hidden; }
+  .photoBar a[hidden] { display: none; }
   .photoBar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 6px 8px; color: var(--dim); font-size: 13px; }
   .photoBar span { margin-right: auto; }
   .photoBar a { color: var(--accent, #6aa9ff); text-decoration: none; font-weight: 600; }
@@ -692,6 +694,11 @@ $("snap").href = window.GW ? "/capture" : `http://${location.hostname}:81/captur
 // відео в цей час стоїть ~0,5 с. Фото показується поверх відео, його можна зберегти.
 const photoUrl = window.GW ? "/photo" : `http://${location.hostname}:81/photo`;
 let photoBlobUrl = null;
+const PHOTO_SIZES = { 14: "1280x1024", 13: "1280x720", 12: "1024x768", 11: "800x600", 10: "640x480" };
+// Пам'ять на 10 хв (сцена міняється): з яким стисненням вдалося і чи довелося знімати меншу роздільність —
+// наступне фото одразу з цими налаштуваннями, без 4-секундних спроб, що не влазять у буфер
+const PHOTO_MEM_MS = 10 * 60e3;
+let photoMem = {}; try { photoMem = JSON.parse(localStorage.getItem("photoMem")) || {}; } catch {}
 $("photoSize").value = localStorage.getItem("photoSize") || "14";
 $("photoSize").onchange = e => localStorage.setItem("photoSize", e.target.value);
 $("photoBtn").onclick = async () => {
@@ -699,20 +706,33 @@ $("photoBtn").onclick = async () => {
   if (btn.disabled) return;
   btn.disabled = true; btn.textContent = "📷 знімаю…";
   try {
-    const r = await fetch(`${photoUrl}?fs=${$("photoSize").value}&t=${Date.now()}`, { cache: "no-store" });
-    if (!r.ok) throw new Error(r.status === 503 ? "камера зайнята або кадр завеликий" : "помилка " + r.status);
+    const fs = $("photoSize").value, want = PHOTO_SIZES[fs];
+    const m = photoMem[fs] && Date.now() - photoMem[fs].at < PHOTO_MEM_MS ? photoMem[fs] : null;
+    const r = await fetch(`${photoUrl}?fs=${m ? m.to : fs}${m ? "&q=" + m.q : ""}&t=${Date.now()}`, { cache: "no-store" });
+    if (!r.ok) {
+      const why = (await r.text().catch(() => "")).trim();
+      throw new Error(why === "busy" ? "камера зайнята (оновлення або інше фото)" :
+                      why === "too big" ? "кадр не вмістився навіть у 640×480" : "помилка " + r.status);
+    }
     const blob = await r.blob();
     const [w, h, q] = (r.headers.get("X-Photo") || "").split(" ");
+    const got = `${w}x${h}`, gotFs = Object.keys(PHOTO_SIZES).find(k => PHOTO_SIZES[k] === got);
+    if (gotFs && q) { photoMem[fs] = { to: +gotFs, q: +q, at: Date.now() }; localStorage.setItem("photoMem", JSON.stringify(photoMem)); }
+    const note = got !== want ? ` · ${want.replace("x", "×")} не вмістилось — сцена надто деталізована` : "";
     if (photoBlobUrl) URL.revokeObjectURL(photoBlobUrl);
     photoBlobUrl = URL.createObjectURL(blob);
     const d = new Date(), p2 = n => String(n).padStart(2, "0");
     const name = `car-${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}.jpg`;
     $("photoImg").src = photoBlobUrl;
     $("photoSave").href = photoBlobUrl; $("photoSave").download = name;
-    $("photoInfo").textContent = `${w || "?"}×${h || "?"} · ${Math.round(blob.size / 1024)} КБ · якість JPEG ${q || "?"}`;
+    $("photoInfo").textContent = `${w || "?"}×${h || "?"} · ${Math.round(blob.size / 1024)} КБ · якість JPEG ${q || "?"}${note}`;
+    $("photoImg").hidden = false; $("photoSave").hidden = false;
     $("photoView").hidden = false;
     btn.textContent = "📷 Фото";
-  } catch (e) {
+  } catch (e) {                                       // помилку видно на відео, доки не закриєш
+    $("photoImg").hidden = true; $("photoSave").hidden = true;
+    $("photoInfo").textContent = "📷 Фото не вдалося: " + e.message;
+    $("photoView").hidden = false;
     btn.textContent = "📷 не вдалося"; btn.title = e.message;
     setTimeout(() => { btn.textContent = "📷 Фото"; btn.title = "Фото у великій роздільності (відео стане на пів секунди)"; }, 2500);
   } finally { btn.disabled = false; btn.blur(); }
