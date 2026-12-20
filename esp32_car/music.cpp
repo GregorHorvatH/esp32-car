@@ -1,6 +1,7 @@
 #include "music.h"
 #include "melodies.h"
 #include "telemetry.h"
+#include "synth.h"
 
 // Зумер на каналі 8 — це група таймерів 1, повністю окремо від серво (група 0),
 // тому зміна частоти ноти не впливає на серво.
@@ -170,10 +171,13 @@ static void post(Op op, int16_t arg = 0) {
   xQueueSend(s_queue, &c, 0);
 }
 
-void musicPlayOrNext() { post(OP_NEXT); }
-void musicPrev()       { post(OP_PREV); }
-void musicPlay(int track) { post(OP_PLAY, (int16_t)track); }
-void musicStop()       { post(OP_STOP); }
+// Мелодія перебиває багатоголосу пісню (synth.cpp); стоп зупиняє обидві
+void musicPlayOrNext() { synthStop(); post(OP_NEXT); }
+void musicPrev()       { synthStop(); post(OP_PREV); }
+void musicPlay(int track) { synthStop(); post(OP_PLAY, (int16_t)track); }
+void musicStop()       { synthStop(); post(OP_STOP); }
+void musicSilence()    { post(OP_STOP); }
+bool musicHornHeld()   { return (int32_t)(s_hornUntil - millis()) > 0; }
 
 void musicHorn() {
   s_hornUntil = millis() + HORN_HOLD_MS;

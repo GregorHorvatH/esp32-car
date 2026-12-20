@@ -4,6 +4,7 @@
 #include "telemetry.h"
 #include "music.h"
 #include "speech.h"
+#include "synth.h"
 #include "gamepad.h"
 #include "safety.h"
 #include <esp_app_desc.h>
@@ -19,10 +20,11 @@ void remoteCommand(const char *cmd) {
     }
     case 'S': servoNudge(atoi(cmd + 1) > 0 ? +1 : -1); break;
     case 'C': servoCenter(); break;
-    case 'M': {                                   // "M" далі, "M p" назад, "M n" трек n
+    case 'M': {                                   // "M" далі, "M p" назад, "M n" трек n, "M s" пісня
       const char *a = cmd + 1;
       while (*a == ' ') a++;
-      if (!*a) musicPlayOrNext();
+      if (*a == 's') synthToggle();               // "M s" — багатоголоса пісня: грати / зупинити
+      else if (!*a) musicPlayOrNext();
       else if (*a == 'p') musicPrev();
       else musicPlay(atoi(a));
       break;

@@ -13,6 +13,8 @@ void musicStop();
 void musicHorn();
 // Пін зумера на час мови (speech.cpp): віддати / забрати назад у LEDC
 void musicReleasePin();
+void musicSilence();      // зупинити мелодію, не чіпаючи пісню synth.cpp
+bool musicHornHeld();     // гудок зараз тримають (synth.cpp грає його поверх пісні)
 void musicAttachPin();
 
 const char *musicTrackName(int track);   // назва треку (для метрик)
